@@ -5,10 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
-from app.core.exceptions import (
-    DEFAULT_ERROR_RESPONSES,
-    register_exception_handlers,
-)
+from app.core.errors import register_exception_handlers
 from app.core.lifespan import create_lifespan
 from app.core.logging import configure_logging
 from app.db.session import DatabaseManager
@@ -40,7 +37,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="基于大语言模型的课程思政案例库业务后端。",
         debug=app_settings.app_debug,
         openapi_tags=OPENAPI_TAGS,
-        responses=DEFAULT_ERROR_RESPONSES,
         lifespan=create_lifespan(database_manager, maxkb_adapter),
     )
     app.state.settings = app_settings

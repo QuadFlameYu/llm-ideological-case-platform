@@ -1,17 +1,12 @@
 import { defineStore } from 'pinia'
-import {
-  loginApi,
-  logoutApi,
-  getUserInfoApi,
-  updateUserInfoApi,
-  changePasswordApi,
-} from '@/api'
 import { ElMessage } from 'element-plus'
+import { loginApi, logoutApi, getMeApi, updateMeApi, changePasswordApi } from '@/api'
 
 export const useUserStore = defineStore('user', {
   state: () => ({
     token: localStorage.getItem('token') || '',
     userInfo: JSON.parse(localStorage.getItem('userInfo') || 'null'),
+    restored: false,
   }),
   getters: {
     isLogin: (state) => !!state.token,
@@ -21,66 +16,54 @@ export const useUserStore = defineStore('user', {
     isAdmin: (state) => state.userInfo?.role === 'admin',
     canAI: (state) => ['teacher', 'admin'].includes(state.userInfo?.role),
     canAdmin: (state) => state.userInfo?.role === 'admin',
-    nickName: (state) => state.userInfo?.nickName || state.userInfo?.username || '用户',
-    avatar: (state) => state.userInfo?.avatar || '',
+    mustChangePassword: (state) => !!state.userInfo?.must_change_password,
+    displayName: (state) => state.userInfo?.nickname || state.userInfo?.username || '用户',
   },
   actions: {
+    setUser(user) {
+      this.userInfo = user
+      if (user) localStorage.setItem('userInfo', JSON.stringify(user))
+      else localStorage.removeItem('userInfo')
+    },
+    clearAuth() {
+      this.token = ''
+      this.userInfo = null
+      this.restored = false
+      localStorage.removeItem('token')
+      localStorage.removeItem('userInfo')
+    },
     async login(form) {
-      const res = await loginApi(form)
-      if (res.code !== 0) {
-        ElMessage.error(res.message)
-        return false
-      }
-      this.token = res.data.token
-      localStorage.setItem('token', res.data.token)
-      // 登录返回只有 token/username/role/avatar，补充拉取完整用户信息
-      const infoRes = await getUserInfoApi()
-      if (infoRes.code === 0) {
-        this.userInfo = infoRes.data
-        localStorage.setItem('userInfo', JSON.stringify(infoRes.data))
-      } else {
-        this.userInfo = {
-          username: res.data.username,
-          role: res.data.role,
-          avatar: res.data.avatar,
-        }
-        localStorage.setItem('userInfo', JSON.stringify(this.userInfo))
-      }
-      ElMessage.success('登录成功')
-      return true
+      const data = await loginApi({ username: form.username, password: form.password })
+      this.token = data.token
+      localStorage.setItem('token', data.token)
+      this.setUser(data.user)
+      this.restored = true
+      return data.user
+    },
+    async fetchMe() {
+      if (!this.token) return null
+      const user = await getMeApi()
+      this.setUser(user)
+      this.restored = true
+      return user
     },
     async logout() {
       try {
         await logoutApi()
       } catch {
-        // 忽略退出接口错误
       }
-      this.token = ''
-      this.userInfo = null
-      localStorage.removeItem('token')
-      localStorage.removeItem('userInfo')
+      this.clearAuth()
     },
-    async updateInfo(data) {
-      const res = await updateUserInfoApi(data)
-      if (res.code === 0) {
-        this.userInfo = res.data
-        localStorage.setItem('userInfo', JSON.stringify(res.data))
-        return true
-      }
-      return false
+    async updateProfile(payload) {
+      const user = await updateMeApi(payload)
+      this.setUser(user)
+      return user
     },
     async changePassword(payload) {
-      const res = await changePasswordApi(payload)
-      if (res.code !== 0) {
-        ElMessage.error(res.message)
-        return false
-      }
-      ElMessage.success(res.message || '密码修改成功')
+      await changePasswordApi(payload)
+      this.clearAuth()
+      ElMessage.success('密码修改成功，请重新登录')
       return true
-    },
-    hasRole(roles) {
-      const list = Array.isArray(roles) ? roles : [roles]
-      return list.includes(this.role)
     },
   },
 })

@@ -1,0 +1,33 @@
+from app.models.entities import (
+    AiGenerationRecord,
+    AuditLog,
+    Case,
+    CaseImportBatch,
+    CaseMaxkbDocument,
+    CaseReview,
+    CaseVersion,
+    CaseVersionIdeologicalTag,
+    CaseVersionProfession,
+    Favorite,
+    IdeologicalTag,
+    Profession,
+    QaRecord,
+    User,
+)
+
+__all__ = [
+    "AiGenerationRecord",
+    "AuditLog",
+    "Case",
+    "CaseImportBatch",
+    "CaseMaxkbDocument",
+    "CaseReview",
+    "CaseVersion",
+    "CaseVersionIdeologicalTag",
+    "CaseVersionProfession",
+    "Favorite",
+    "IdeologicalTag",
+    "Profession",
+    "QaRecord",
+    "User",
+]

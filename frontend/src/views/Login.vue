@@ -8,58 +8,42 @@
         <h1>基于大语言模型的<br />课程思政案例库平台</h1>
         <p>智能生成 · 精准检索 · 共建共享</p>
         <div class="brand-tags">
-          <el-tag effect="dark" type="primary" round>AI 智能生成</el-tag>
+          <el-tag effect="dark" type="primary" round>AI 辅助生成</el-tag>
           <el-tag effect="dark" type="success" round>多维度检索</el-tag>
-          <el-tag effect="dark" type="warning" round>角色权限管理</el-tag>
+          <el-tag effect="dark" type="warning" round>审核发布</el-tag>
         </div>
       </div>
       <div class="form-area">
-        <el-card class="login-card">
+        <div class="login-card">
           <div class="form-title">账号登录</div>
-          <el-form ref="formRef" :model="form" :rules="rules" size="large">
+          <el-form ref="formRef" :model="form" :rules="rules" size="large" @keyup.enter="handleLogin">
             <el-form-item prop="username">
-              <el-input v-model="form.username" placeholder="请输入账号" :prefix-icon="User" />
+              <el-input v-model="form.username" placeholder="请输入用户名" :prefix-icon="User" />
             </el-form-item>
             <el-form-item prop="password">
-              <el-input
-                v-model="form.password"
-                type="password"
-                placeholder="请输入密码"
-                show-password
-                :prefix-icon="Lock"
-                @keyup.enter="handleLogin"
-              />
+              <el-input v-model="form.password" type="password" placeholder="请输入密码" show-password :prefix-icon="Lock" />
             </el-form-item>
-            <el-form-item>
-              <el-radio-group v-model="form.role" class="role-group">
-                <el-radio-button value="student">学生</el-radio-button>
-                <el-radio-button value="teacher">教师</el-radio-button>
-                <el-radio-button value="admin">管理员</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-            <el-button type="primary" size="large" class="submit" :loading="loading" @click="handleLogin">
-              登 录
-            </el-button>
+            <el-button type="primary" size="large" class="submit" :loading="loading" @click="handleLogin">登 录</el-button>
           </el-form>
-          <div class="hint">请根据您的身份选择对应角色登录</div>
-          <el-divider>测试账号</el-divider>
+          <div class="hint">账号由管理员创建，平台不开放自助注册</div>
+          <el-divider>演示账号</el-divider>
           <div class="test-accounts">
-            <span class="acc" @click="fill('student01', '学生')">学生 student01</span>
-            <span class="acc" @click="fill('teacher01', '教师')">教师 teacher01</span>
-            <span class="acc" @click="fill('admin01', '管理员')">管理员 admin01</span>
+            <span class="acc" @click="fill('student01')">学生 student01</span>
+            <span class="acc" @click="fill('teacher01')">教师 teacher01</span>
+            <span class="acc" @click="fill('admin01')">管理员 admin01</span>
           </div>
-          <div class="pwd-hint">密码均为 123456</div>
-        </el-card>
+          <div class="pwd-hint">密码均为 Demo1234</div>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { User, Lock } from '@element-plus/icons-vue'
+import { reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { User, Lock } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -68,9 +52,9 @@ const userStore = useUserStore()
 
 const formRef = ref(null)
 const loading = ref(false)
-const form = reactive({ username: '', password: '', role: 'student' })
+const form = reactive({ username: '', password: '' })
 const rules = {
-  username: [{ required: true, message: '请输入账号', trigger: 'blur' }],
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 
@@ -78,20 +62,24 @@ async function handleLogin() {
   await formRef.value.validate()
   loading.value = true
   try {
-    const ok = await userStore.login(form)
-    if (ok) {
-      router.push(route.query.redirect || '/')
+    const user = await userStore.login(form)
+    ElMessage.success('登录成功')
+    if (user.must_change_password) {
+      router.push('/profile?force=1')
+      return
     }
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+    router.push(redirect)
+  } catch {
   } finally {
     loading.value = false
   }
 }
 
-function fill(username, roleName) {
+function fill(username) {
   form.username = username
-  form.password = '123456'
-  form.role = { 学生: 'student', 教师: 'teacher', 管理员: 'admin' }[roleName]
-  ElMessage.info(`已填入${roleName}测试账号`)
+  form.password = 'Demo1234'
+  ElMessage.info('已填入演示账号')
 }
 </script>
 
@@ -101,22 +89,26 @@ function fill(username, roleName) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #1f2d5a 0%, #3a6ea5 55%, #5b8dd6 100%);
+  background:
+    radial-gradient(circle at 18% 18%, rgba(201, 162, 39, 0.2), transparent 42%),
+    linear-gradient(135deg, #4f0a12 0%, #6b0f1a 55%, #8a1c24 100%);
   position: relative;
   overflow: hidden;
+  padding: 20px;
 }
 .login-box {
   display: flex;
-  background: rgba(255, 255, 255, 0.96);
+  background: rgba(255, 253, 248, 0.97);
   border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
   overflow: hidden;
   width: 860px;
-  min-height: 500px;
+  max-width: 100%;
+  min-height: 520px;
 }
 .brand {
   width: 46%;
-  background: linear-gradient(150deg, #1e3a8a, #3b82f6);
+  background: linear-gradient(150deg, #7a1420, #a61b29);
   color: #fff;
   padding: 48px 36px;
   display: flex;
@@ -158,50 +150,49 @@ function fill(username, roleName) {
 }
 .login-card {
   width: 100%;
-  border: none;
-  box-shadow: none;
+  max-width: 360px;
 }
 .form-title {
   font-size: 22px;
   font-weight: 700;
-  color: #303133;
-  text-align: center;
+  font-family: var(--font-serif);
+  color: var(--text-main);
   margin-bottom: 24px;
-}
-.role-group {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
 }
 .submit {
   width: 100%;
-  letter-spacing: 6px;
-  font-weight: 600;
+  letter-spacing: 4px;
 }
 .hint {
-  text-align: center;
+  margin-top: 14px;
   font-size: 12px;
-  color: #909399;
-  margin-top: 12px;
+  color: var(--text-secondary);
+  text-align: center;
 }
 .test-accounts {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: center;
-  gap: 16px;
 }
 .acc {
-  font-size: 13px;
-  color: #409eff;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f7f2e7;
+  border: 1px solid var(--border-color);
+  color: var(--text-regular);
   cursor: pointer;
-  border-bottom: 1px dashed #409eff;
+  transition: all 0.2s;
 }
 .acc:hover {
-  color: #1f6fd6;
+  color: var(--primary);
+  border-color: var(--primary);
 }
 .pwd-hint {
+  margin-top: 10px;
   text-align: center;
   font-size: 12px;
-  color: #b0b3b8;
-  margin-top: 8px;
+  color: var(--text-secondary);
 }
 </style>

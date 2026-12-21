@@ -1,193 +1,150 @@
 <template>
-  <div class="page home">
-    <!-- 横幅 -->
-    <div class="hero">
-      <div class="hero-glow hero-glow-1"></div>
-      <div class="hero-glow hero-glow-2"></div>
+  <div class="home">
+    <section class="hero">
       <div class="hero-content">
         <div class="hero-badge">
-          <el-icon><MagicStick /></el-icon>大语言模型驱动 · AI 辅助、人工把关
+          <el-icon><Reading /></el-icon>
+          <span>课程思政案例库信息化平台</span>
         </div>
-        <h1>基于大语言模型的<br />课程思政案例库信息化平台</h1>
-        <p>汇聚优质课程思政案例，AI 赋能智慧备课，让专业教学与价值塑造同频共振。</p>
+        <h1>汇聚优质课程思政案例<br />让专业教学与价值引领同向同行</h1>
+        <p>支持案例检索、AI 辅助生成、智能问答与审核发布，为教师备课与学生学习提供一站式支持。</p>
+        <div class="hero-search">
+          <el-input
+            v-model="keyword"
+            size="large"
+            placeholder="搜索案例标题、关键词或专业知识点"
+            clearable
+            @keyup.enter="goSearch"
+          >
+            <template #append>
+              <el-button :icon="Search" @click="goSearch">检索</el-button>
+            </template>
+          </el-input>
+        </div>
         <div class="hero-actions">
-          <el-button type="primary" size="large" @click="$router.push('/cases')">
-            <el-icon class="mr-4"><Search /></el-icon>浏览案例库
-          </el-button>
-          <el-button v-if="canAI" size="large" class="hero-btn" @click="$router.push('/ai-generate')">
-            <el-icon class="mr-4"><MagicStick /></el-icon>AI 生成案例
+          <el-button type="primary" size="large" :icon="Document" @click="router.push('/cases')">浏览案例库</el-button>
+          <el-button v-if="userStore.canAI" size="large" class="hero-btn" :icon="MagicStick" @click="router.push('/ai-generate')">
+            AI 辅助生成案例
           </el-button>
         </div>
+      </div>
+    </section>
 
-        <!-- 平台数据 -->
-        <div class="hero-stats">
-          <div class="stat">
-            <div class="stat-num">{{ indexData.totalCases }}</div>
-            <div class="stat-label">案例总数</div>
-          </div>
-          <div class="stat-divider"></div>
-          <div class="stat">
-            <div class="stat-num">{{ indexData.collectedCaseCount }}</div>
-            <div class="stat-label">网络采集案例</div>
-          </div>
-          <div class="stat-divider"></div>
-          <div class="stat">
-            <div class="stat-num">{{ indexData.totalTags }}</div>
-            <div class="stat-label">思政标签</div>
-          </div>
-          <div class="stat-divider"></div>
-          <div class="stat">
-            <div class="stat-num">{{ indexData.totalAiGenerated }}</div>
-            <div class="stat-label">AI 生成总量</div>
-          </div>
+    <div class="page">
+      <div v-if="loading" class="stat-grid">
+        <el-skeleton v-for="n in 4" :key="n" animated :rows="1" class="stat-card" />
+      </div>
+      <div v-else-if="error" class="card empty-block">
+        <p>首页数据加载失败，请稍后重试</p>
+        <el-button type="primary" @click="load">重试</el-button>
+      </div>
+      <div v-else class="stat-grid">
+        <div class="card stat-card">
+          <div class="stat-num">{{ stats.total_cases }}</div>
+          <div class="stat-label">已发布案例</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-num">{{ stats.total_professions }}</div>
+          <div class="stat-label">覆盖专业</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-num">{{ stats.total_tags }}</div>
+          <div class="stat-label">思政标签（一级）</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-num">{{ stats.total_ai_generated }}</div>
+          <div class="stat-label">AI 辅助生成案例</div>
         </div>
       </div>
+
+      <section class="section">
+        <h2 class="section-title">按内容分类浏览</h2>
+        <div class="category-grid">
+          <div v-for="cat in CATEGORIES" :key="cat" class="card card-hover category-item" @click="router.push({ path: '/cases', query: { category: cat } })">
+            <div class="category-name">{{ cat }}</div>
+            <div class="category-desc">{{ CATEGORY_DESC[cat] }}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2 class="section-title">热门案例</h2>
+          <span class="more" @click="router.push('/cases?sort=hot,desc')">查看更多 ›</span>
+        </div>
+        <div v-if="loading" class="hot-grid">
+          <el-skeleton v-for="n in 3" :key="n" animated :rows="3" class="card" />
+        </div>
+        <div v-else-if="!stats.hot_cases || stats.hot_cases.length === 0" class="card empty-block">
+          <p>暂无热门案例，敬请期待</p>
+        </div>
+        <div v-else class="hot-grid">
+          <div v-for="item in stats.hot_cases" :key="item.id" class="card card-hover hot-item" @click="router.push(`/cases/${item.id}`)">
+            <div class="hot-top">
+              <el-tag size="small" effect="plain">{{ item.category }}</el-tag>
+              <span class="heat"><el-icon><TrendCharts /></el-icon> 热度 {{ item.heat }}</span>
+            </div>
+            <div class="hot-title">{{ item.title }}</div>
+            <div class="hot-date">发布日期：{{ item.publish_date || '待核实' }}</div>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <!-- 平台优势 -->
-    <div class="section">
-      <div class="section-title">平台优势</div>
-      <div class="feature-grid">
-        <div class="feature-card card card-hover">
-          <div class="feature-icon" style="background: linear-gradient(135deg, #409eff, #6a5af9)">
-            <el-icon :size="24"><MagicStick /></el-icon>
-          </div>
-          <div class="feature-name">AI 智能生成</div>
-          <div class="feature-desc">输入专业知识点与思政方向，AI 多稿生成、自动择优，一键产出高质量案例初稿，大幅降低备课门槛。</div>
-        </div>
-        <div class="feature-card card card-hover">
-          <div class="feature-icon" style="background: linear-gradient(135deg, #67c23a, #36c99a)">
-            <el-icon :size="24"><Search /></el-icon>
-          </div>
-          <div class="feature-name">多维度精准检索</div>
-          <div class="feature-desc">关键词 + 思政标签 + 专业组合检索，语义匹配，快速定位教学所需案例。</div>
-        </div>
-        <div class="feature-card card card-hover">
-          <div class="feature-icon" style="background: linear-gradient(135deg, #e6a23c, #f0a020)">
-            <el-icon :size="24"><ChatDotRound /></el-icon>
-          </div>
-          <div class="feature-name">案例智能问答</div>
-          <div class="feature-desc">针对任意案例提问，AI 基于案例内容流式解答并举证，帮助师生深度理解思政内涵。</div>
-        </div>
-        <div class="feature-card card card-hover">
-          <div class="feature-icon" style="background: linear-gradient(135deg, #f56c6c, #ec5b5b)">
-            <el-icon :size="24"><CircleCheck /></el-icon>
-          </div>
-          <div class="feature-name">规范共建与审核</div>
-          <div class="feature-desc">来源可追溯、敏感词与价值观校验，管理员人工终审兜底，保障案例真实与价值观正确。</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 最新案例 -->
-    <div class="section">
-      <div class="section-header">
-        <div class="section-title">最新案例</div>
-        <el-button text type="primary" @click="$router.push('/cases')">更多 &gt;</el-button>
-      </div>
-      <div v-loading="loading" class="case-grid">
-        <el-row :gutter="16">
-          <el-col v-for="c in cases" :key="c.id" :xs="24" :sm="12" :md="8" class="col">
-            <CaseCard :item="c" @detail="openDetail" @favorite="toggleFav" />
-          </el-col>
-        </el-row>
-        <el-empty v-if="!loading && !cases.length" description="暂无案例" />
-      </div>
-    </div>
-
-    <CaseDetailDialog v-model="detailVisible" :case-id="detailId" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { Search, Reading, Document, MagicStick, TrendCharts } from '@element-plus/icons-vue'
+import { homeDataApi } from '@/api'
 import { useUserStore } from '@/stores/user'
-import { getCaseListApi, getHomeIndexApi, addFavoriteApi, removeFavoriteApi } from '@/api'
-import CaseCard from '@/components/CaseCard.vue'
-import CaseDetailDialog from '@/components/CaseDetailDialog.vue'
+import { CATEGORIES, CATEGORY_DESC } from '@/api/constants'
 
+const router = useRouter()
 const userStore = useUserStore()
-const canAI = computed(() => userStore.canAI)
+const keyword = ref('')
+const loading = ref(true)
+const error = ref(false)
+const stats = reactive({
+  total_cases: 0,
+  total_professions: 0,
+  total_tags: 0,
+  total_ai_generated: 0,
+  hot_cases: [],
+})
 
-const cases = ref([])
-const loading = ref(false)
-const indexData = ref({ totalCases: 0, collectedCaseCount: 0, totalTags: 0, totalAiGenerated: 0 })
-const detailVisible = ref(false)
-const detailId = ref(null)
-
-async function loadCases() {
+async function load() {
   loading.value = true
+  error.value = false
   try {
-    const res = await getCaseListApi({ sort: 'new', page: 1, size: 6 })
-    if (res.code === 0) cases.value = res.data.records
+    const data = await homeDataApi()
+    Object.assign(stats, data)
+  } catch {
+    error.value = true
   } finally {
     loading.value = false
   }
 }
 
-async function loadIndex() {
-  const res = await getHomeIndexApi()
-  if (res.code === 0) indexData.value = res.data
+function goSearch() {
+  router.push({ path: '/cases', query: keyword.value.trim() ? { keyword: keyword.value.trim() } : {} })
 }
 
-function openDetail(c) {
-  detailId.value = c.id
-  detailVisible.value = true
-}
-
-async function toggleFav(c) {
-  if (c.isFavorite) {
-    const res = await removeFavoriteApi(c.id)
-    if (res.code === 0) c.isFavorite = false
-  } else {
-    const res = await addFavoriteApi(c.id)
-    if (res.code === 0) c.isFavorite = true
-  }
-}
-
-onMounted(() => {
-  loadCases()
-  loadIndex()
-})
+onMounted(load)
 </script>
 
 <style scoped>
-.mr-4 {
-  margin-right: 4px;
-}
-
-/* ===== 横幅 ===== */
 .hero {
-  border-radius: 16px;
-  background: linear-gradient(120deg, #1e3a8a 0%, #3b82f6 55%, #60a5fa 100%);
-  padding: 56px 48px 0;
+  background:
+    radial-gradient(circle at 80% 14%, rgba(201, 162, 39, 0.18), transparent 40%),
+    linear-gradient(120deg, #6b0f1a 0%, #8a1c24 55%, #a32631 100%);
   color: #fff;
-  position: relative;
-  overflow: hidden;
-}
-.hero-glow {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(60px);
-  opacity: 0.35;
-}
-.hero-glow-1 {
-  width: 320px;
-  height: 320px;
-  background: #60a5fa;
-  top: -120px;
-  right: -60px;
-}
-.hero-glow-2 {
-  width: 240px;
-  height: 240px;
-  background: #6a5af9;
-  bottom: 40px;
-  right: 200px;
+  padding: 56px 24px 64px;
 }
 .hero-content {
-  position: relative;
-  z-index: 1;
+  max-width: 1160px;
+  margin: 0 auto;
 }
 .hero-badge {
   display: inline-flex;
@@ -197,25 +154,48 @@ onMounted(() => {
   padding: 6px 14px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(201, 162, 39, 0.55);
   margin-bottom: 20px;
 }
 .hero-content h1 {
-  font-size: 32px;
+  font-size: 34px;
   line-height: 1.4;
   margin: 0 0 16px;
+  font-family: var(--font-serif);
 }
 .hero-content p {
   font-size: 15px;
   color: rgba(255, 255, 255, 0.92);
-  max-width: 560px;
+  max-width: 620px;
   margin: 0;
   line-height: 1.7;
 }
+.hero-search {
+  margin-top: 26px;
+  max-width: 620px;
+}
+.hero-search :deep(.el-input__wrapper) {
+  background: rgba(255, 253, 248, 0.96);
+}
+.hero-search :deep(.el-input-group__append) {
+  background: #fffdf8;
+}
 .hero-actions {
-  margin-top: 28px;
+  margin-top: 22px;
   display: flex;
   gap: 12px;
-  margin-bottom: 40px;
+  flex-wrap: wrap;
+}
+.hero-actions :deep(.el-button--primary) {
+  background: #fffdf8;
+  border-color: #fffdf8;
+  color: #a61b29;
+  font-weight: 600;
+}
+.hero-actions :deep(.el-button--primary:hover) {
+  background: #f3eadb;
+  border-color: #f3eadb;
+  color: #8a1622;
 }
 .hero-btn {
   background: transparent;
@@ -227,46 +207,35 @@ onMounted(() => {
   color: #fff;
   border-color: #fff;
 }
-.hero-stats {
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  padding: 22px 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.18);
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-top: -32px;
+  position: relative;
 }
-.stat {
+.stat-card {
   text-align: center;
-  flex: 1;
+  padding: 22px 12px;
 }
 .stat-num {
   font-size: 30px;
   font-weight: 700;
+  color: var(--primary);
   line-height: 1;
 }
 .stat-label {
-  margin-top: 8px;
+  margin-top: 10px;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.82);
+  color: var(--text-secondary);
 }
-.stat-divider {
-  width: 1px;
-  height: 36px;
-  background: rgba(255, 255, 255, 0.2);
-}
-
-/* ===== 通用 ===== */
 .section {
   margin-top: 32px;
-}
-.section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
 }
 .section-title {
   font-size: 20px;
   font-weight: 700;
-  margin-bottom: 18px;
+  margin: 0 0 18px;
   position: relative;
   padding-left: 12px;
 }
@@ -277,45 +246,91 @@ onMounted(() => {
   top: 2px;
   bottom: 2px;
   width: 4px;
-  background: #409eff;
+  background: linear-gradient(180deg, #a61b29, #c9a227);
   border-radius: 2px;
 }
-
-/* ===== 平台优势 ===== */
-.feature-grid {
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.more {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.more:hover {
+  color: var(--primary);
+}
+.category-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 16px;
 }
-.feature-card {
-  padding: 22px 20px;
+.category-item {
+  cursor: pointer;
+  padding: 18px 20px;
 }
-.feature-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  margin-bottom: 14px;
-}
-.feature-name {
+.category-name {
   font-size: 16px;
   font-weight: 600;
-  margin-bottom: 8px;
+  font-family: var(--font-serif);
+  color: var(--text-main);
 }
-.feature-desc {
+.category-desc {
+  margin-top: 8px;
   font-size: 13px;
-  color: #606266;
-  line-height: 1.7;
+  color: var(--text-secondary);
+  line-height: 1.6;
 }
-
-/* ===== 最新案例 ===== */
-.case-grid {
-  min-height: 120px;
+.hot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
 }
-.col {
-  margin-bottom: 16px;
+.hot-item {
+  cursor: pointer;
+  padding: 18px;
+}
+.hot-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.heat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--warning);
+}
+.hot-title {
+  margin-top: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-main);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 48px;
+}
+.hot-date {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.empty-block {
+  text-align: center;
+  padding: 32px;
+  color: var(--text-secondary);
+}
+@media (max-width: 900px) {
+  .stat-grid,
+  .category-grid,
+  .hot-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 </style>

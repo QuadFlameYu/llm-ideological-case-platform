@@ -1,18 +1,45 @@
 /* ============ 全局样式 ============ */
 :root {
-  --primary: #409eff;
-  --success: #67c23a;
-  --warning: #e6a23c;
-  --danger: #f56c6c;
-  --info: #909399;
-  --text-main: #303133;
-  --text-regular: #606266;
-  --text-secondary: #909399;
-  --border-color: #e4e7ed;
-  --bg-page: #f5f7fa;
-  --bg-card: #ffffff;
-  --radius: 8px;
-  --shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+  --primary: #a61b29;
+  --primary-light: #c4453a;
+  --primary-dark: #8a1622;
+  --gold: #c9a227;
+  --gold-light: #e0c56a;
+  --success: #4f7a45;
+  --warning: #b8862f;
+  --danger: #b23a3a;
+  --info: #8a7a68;
+  --text-main: #2b2118;
+  --text-regular: #5a4a3a;
+  --text-secondary: #8a7a68;
+  --border-color: #e6dcc8;
+  --bg-page: #f7f2e7;
+  --bg-card: #fffdf8;
+  --radius: 10px;
+  --shadow: 0 4px 20px rgba(122, 20, 32, 0.07);
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, serif;
+
+  --el-color-primary: #a61b29;
+  --el-color-primary-light-3: #c4453a;
+  --el-color-primary-light-5: #d96c5f;
+  --el-color-primary-light-7: #eba79e;
+  --el-color-primary-light-8: #f2c4be;
+  --el-color-primary-light-9: #f9e4e1;
+  --el-color-primary-dark-2: #8a1622;
+  --el-color-success: #4f7a45;
+  --el-color-warning: #b8862f;
+  --el-color-danger: #b23a3a;
+  --el-color-info: #8a7a68;
+  --el-bg-color: #fffdf8;
+  --el-bg-color-page: #f7f2e7;
+  --el-text-color-primary: #2b2118;
+  --el-text-color-regular: #5a4a3a;
+  --el-text-color-secondary: #8a7a68;
+  --el-border-color: #e6dcc8;
+  --el-border-color-light: #efe7d8;
+  --el-border-color-lighter: #f4ede0;
+  --el-fill-color-blank: #fffdf8;
+  --el-border-radius-base: 8px;
 }
 
 * {
@@ -123,3 +150,6 @@ a {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+h1, h2, h3, .page-title, .section-title { font-family: var(--font-serif); letter-spacing: 0.5px; }
+.card { border: 1px solid var(--border-color); }
