@@ -233,6 +233,30 @@ onMounted(() => {
   padding: 36px;
   text-align: center;
 }
+@media (max-width: 760px) {
+  .filter-card {
+    padding: 14px;
+  }
+  .filter-row {
+    gap: 8px;
+  }
+  .kw-input {
+    width: 100%;
+  }
+  .filter-item,
+  .tag-cascader,
+  .sort-item {
+    flex: 1 1 calc(50% - 8px);
+    width: auto;
+    min-width: 0;
+  }
+  .grid {
+    gap: 12px;
+  }
+  .pagination {
+    justify-content: center;
+  }
+}
 .error-text {
   margin: 0 0 12px;
   color: var(--danger);

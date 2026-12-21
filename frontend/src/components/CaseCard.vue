@@ -52,17 +52,24 @@ defineEmits(['click'])
   font-size: 16px;
   font-weight: 600;
   color: var(--text-main);
-  line-height: 1.5;
-  min-height: 48px;
+  line-height: 1.55;
+  min-height: 50px;
+  transition: color var(--transition);
+}
+.case-card:hover .title {
+  color: var(--primary);
 }
 .tags {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-height: 24px;
 }
 .meta {
   display: flex;
   justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--text-secondary);
   margin-top: auto;

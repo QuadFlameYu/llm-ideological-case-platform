@@ -310,7 +310,7 @@ onMounted(load)
   margin-bottom: 10px;
 }
 .detail-card {
-  padding: 26px 30px;
+  padding: 28px 32px;
 }
 .detail-head {
   display: flex;
@@ -324,10 +324,11 @@ onMounted(load)
   flex-wrap: wrap;
 }
 .detail-title {
-  font-size: 26px;
-  line-height: 1.4;
-  margin: 12px 0 10px;
+  font-size: 27px;
+  line-height: 1.45;
+  margin: 12px 0 12px;
   font-family: var(--font-serif);
+  letter-spacing: 0.3px;
 }
 .detail-meta {
   display: flex;
@@ -345,8 +346,8 @@ onMounted(load)
 .info-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px 24px;
-  padding: 16px 0;
+  gap: 16px 28px;
+  padding: 18px 0;
   border-top: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
 }
@@ -378,21 +379,23 @@ onMounted(load)
   text-decoration: underline;
 }
 .content-section {
-  margin-top: 22px;
+  margin-top: 26px;
 }
 .content-section h3 {
   font-size: 17px;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   padding-left: 10px;
   border-left: 3px solid var(--primary);
   font-family: var(--font-serif);
+  line-height: 1.4;
 }
 .prose {
   margin: 0;
   white-space: pre-wrap;
-  line-height: 1.9;
+  line-height: 1.95;
   font-size: 15px;
   color: var(--text-regular);
+  max-width: 76ch;
 }
 .chip-list {
   display: flex;
@@ -496,5 +499,23 @@ onMounted(load)
 .empty-block {
   text-align: center;
   padding: 40px;
+}
+@media (max-width: 760px) {
+  .detail-card {
+    padding: 18px 16px;
+  }
+  .detail-title {
+    font-size: 22px;
+  }
+  .info-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .head-actions {
+    width: 100%;
+  }
+  .content-section {
+    margin-top: 22px;
+  }
 }
 </style>
