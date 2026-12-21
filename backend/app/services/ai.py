@@ -195,7 +195,10 @@ async def generate_events(
     references = [{"id": item["id"], "title": item["title"]} for item in references_full]
     if references:
         yield ("references", {"items": references})
-    yield ("progress", {"stage": "drafting", "index": 0, "total": 3, "message": "正在生成候选案例…"})
+    if ai_engine.llm_configured(settings):
+        yield ("progress", {"stage": "drafting", "index": 0, "total": 3, "message": "正在生成候选案例…"})
+    else:
+        yield ("progress", {"stage": "drafting", "index": 0, "total": 3, "message": "未配置 LLM_API_KEY，当前使用内置演示生成器…"})
     try:
         drafts = await ai_engine.generate_candidates(settings, params, references_full)
     except Exception:

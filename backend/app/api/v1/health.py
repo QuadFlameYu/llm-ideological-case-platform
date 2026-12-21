@@ -2,8 +2,11 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, Field
+
+from app.core.response import ok
+from app.services import ai_engine
 
 router = APIRouter()
 
@@ -26,3 +29,18 @@ class HealthResponse(BaseModel):
 async def health_check() -> HealthResponse:
     """返回业务后端的存活状态。"""
     return HealthResponse(status="ok")
+
+
+@router.get("/health/llm", tags=["系统"], summary="查看大模型配置状态")
+async def llm_status(request: Request) -> dict:
+    settings = request.app.state.settings
+    configured = ai_engine.llm_configured(settings)
+    return ok(
+        {
+            "provider": settings.llm_provider,
+            "configured": configured,
+            "mode": "llm" if configured else "builtin",
+            "model": (settings.llm_model or "deepseek-chat") if configured else None,
+            "base_url": str(settings.llm_base_url) if configured else None,
+        }
+    )

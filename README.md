@@ -29,6 +29,8 @@ npm run dev
 浏览器访问 `http://localhost:5174`，账号 `student01` / `teacher01` / `admin01`，密码均为 `Demo1234`。
 
 > 首次启动若没有 `.env`，脚本会从 `.env.example` 生成本地开发配置；需要与演示一致的 DeepSeek 模型生成效果时，向组内获取 `demo.env` 放到仓库根目录或在 `.env` 中填写 `LLM_API_KEY`。
+>
+> 环境自检：`backend/.venv/Scripts/python scripts/check_env.py`（检查数据库与大模型连通性，详见 [scripts/README.md](scripts/README.md)）。
 
 ## 一、项目目标
 

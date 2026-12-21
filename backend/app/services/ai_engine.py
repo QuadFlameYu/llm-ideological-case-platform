@@ -209,8 +209,8 @@ def _normalize_drafts(payload: Any, params: dict[str, Any]) -> list[dict[str, An
 
 
 async def _chat(settings: Settings, messages: list[dict[str, str]], *, json_mode: bool = False) -> str:
-    base_url = str(settings.llm_base_url).rstrip("/")
-    api_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else ""
+    base_url = str(settings.llm_base_url).strip().rstrip("/")
+    api_key = settings.llm_api_key.get_secret_value().strip() if settings.llm_api_key else ""
     payload: dict[str, Any] = {
         "model": settings.llm_model or "deepseek-chat",
         "messages": messages,
@@ -232,13 +232,14 @@ async def _chat(settings: Settings, messages: list[dict[str, str]], *, json_mode
         raise RuntimeError("模型响应格式异常") from exc
 
 
-def _llm_configured(settings: Settings) -> bool:
-    return bool(
-        settings.llm_provider == "openai"
-        and settings.llm_base_url is not None
-        and settings.llm_api_key is not None
-        and settings.llm_api_key.get_secret_value()
-    )
+def llm_configured(settings: Settings) -> bool:
+    if settings.llm_provider != "openai" or settings.llm_base_url is None or settings.llm_api_key is None:
+        return False
+    key = settings.llm_api_key.get_secret_value().strip()
+    return bool(key) and key != "sk-xxxxxxxx"
+
+
+_llm_configured = llm_configured
 
 
 async def _generate_openai(settings: Settings, params: dict[str, Any], references: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -247,19 +248,21 @@ async def _generate_openai(settings: Settings, params: dict[str, Any], reference
         {"role": "user", "content": _generate_prompt(params, references)},
     ]
     last_error: Exception | None = None
-    for _ in range(2):
-        content = await _chat(settings, messages, json_mode=True)
+    for attempt in range(2):
         try:
+            content = await _chat(settings, messages, json_mode=True)
             drafts = _normalize_drafts(_parse_json(content), params)
             if drafts:
                 return drafts
             last_error = RuntimeError("模型未返回有效候选稿")
+            logger.warning("LLM 输出缺少有效候选稿，重试")
         except Exception as exc:
             last_error = exc
-            logger.warning("LLM 输出 JSON 解析失败，重试：%s", exc)
-        messages = messages + [
-            {"role": "user", "content": "上一次输出不是合法 JSON。请重新只输出一个合法 JSON 对象，确保所有字符串内部没有未转义的英文双引号（改用中文引号“”或「」），不要输出任何额外文字。"}
-        ]
+            logger.warning("LLM 生成调用失败（第 %d 次）：%s", attempt + 1, exc)
+        if attempt == 0:
+            messages = messages + [
+                {"role": "user", "content": "上一次输出不是合法 JSON。请重新只输出一个合法 JSON 对象，确保所有字符串内部没有未转义的英文双引号（改用中文引号“”或「」），不要输出任何额外文字。"}
+            ]
     raise last_error or RuntimeError("模型生成失败")
 
 
@@ -268,15 +271,9 @@ async def generate_candidates(
     params: dict[str, Any],
     references: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    if not _llm_configured(settings):
+    if not llm_configured(settings):
         return generate_builtin(params, references)
-    try:
-        return await _generate_openai(settings, params, references)
-    except Exception as exc:
-        logger.warning("LLM 生成失败：%s", exc)
-        if settings.app_env == "production":
-            raise
-        return generate_builtin(params, references)
+    return await _generate_openai(settings, params, references)
 
 
 def answer_builtin(case_ctx: dict[str, Any], question: str, references: list[dict[str, str]]) -> str:
@@ -318,21 +315,22 @@ async def answer_question(
     question: str,
     references: list[dict[str, str]],
 ) -> str:
-    if not _llm_configured(settings):
+    if not llm_configured(settings):
         return answer_builtin(case_ctx, question, references)
-    try:
-        return await _chat(
-            settings,
-            [
-                {"role": "system", "content": "你是课程思政案例助手，回答基于当前案例内容。"},
-                {"role": "user", "content": _ask_prompt(case_ctx, question, references)},
-            ],
-        )
-    except Exception as exc:
-        logger.warning("LLM 问答失败：%s", exc)
-        if settings.app_env == "production":
-            raise
-        return answer_builtin(case_ctx, question, references)
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            return await _chat(
+                settings,
+                [
+                    {"role": "system", "content": "你是课程思政案例助手，回答基于当前案例内容。"},
+                    {"role": "user", "content": _ask_prompt(case_ctx, question, references)},
+                ],
+            )
+        except Exception as exc:
+            last_error = exc
+            logger.warning("LLM 问答调用失败（第 %d 次）：%s", attempt + 1, exc)
+    raise last_error or RuntimeError("模型问答失败")
 
 
 async def extract_fields(settings: Settings, text: str) -> dict[str, Any]:
