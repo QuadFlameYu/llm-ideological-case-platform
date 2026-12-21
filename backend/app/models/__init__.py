@@ -1,23 +1,33 @@
-"""集中导出业务模型，便于 Alembic 在导入时注册全部表。"""
-
 from app.models.entities import (
-    AiRecord,
-    AskRecord,
+    AiGenerationRecord,
     AuditLog,
     Case,
+    CaseImportBatch,
+    CaseMaxkbDocument,
+    CaseReview,
+    CaseVersion,
+    CaseVersionIdeologicalTag,
+    CaseVersionProfession,
     Favorite,
+    IdeologicalTag,
     Profession,
-    Tag,
+    QaRecord,
     User,
 )
 
 __all__ = [
-    "AiRecord",
-    "AskRecord",
+    "AiGenerationRecord",
     "AuditLog",
     "Case",
+    "CaseImportBatch",
+    "CaseMaxkbDocument",
+    "CaseReview",
+    "CaseVersion",
+    "CaseVersionIdeologicalTag",
+    "CaseVersionProfession",
     "Favorite",
+    "IdeologicalTag",
     "Profession",
-    "Tag",
+    "QaRecord",
     "User",
 ]

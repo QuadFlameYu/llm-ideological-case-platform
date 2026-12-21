@@ -1,46 +1,45 @@
 <template>
-  <div class="admin-layout">
+  <div class="admin">
     <aside class="sidebar">
-      <div class="sidebar-title">后台管理</div>
-      <nav>
-        <router-link
-          v-for="item in items"
-          :key="item.path"
-          :to="item.path"
-          class="side-item"
-          :class="{ active: route.path === item.path }"
-        >
-          <el-icon><component :is="item.icon" /></el-icon>
-          <span>{{ item.name }}</span>
-        </router-link>
-      </nav>
+      <div class="sidebar-title">管理后台</div>
+      <router-link v-for="item in menu" :key="item.path" :to="item.path" class="side-item" :class="{ active: isActive(item.path) }">
+        <el-icon><component :is="item.icon" /></el-icon>
+        <span>{{ item.label }}</span>
+        <el-badge v-if="item.badge && item.badge > 0" :value="item.badge" class="side-badge" />
+      </router-link>
     </aside>
     <div class="admin-content">
-      <el-breadcrumb separator="/" class="breadcrumb">
-        <el-breadcrumb-item :to="{ path: '/' }">首页</el-breadcrumb-item>
-        <el-breadcrumb-item>管理后台</el-breadcrumb-item>
-        <el-breadcrumb-item>{{ route.meta.title }}</el-breadcrumb-item>
-      </el-breadcrumb>
       <router-view />
     </div>
   </div>
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useWorkbenchStore } from '@/stores/workbench'
+import { DocumentChecked, Files, Upload, CollectionTag, User, DataAnalysis, Tickets } from '@element-plus/icons-vue'
 
 const route = useRoute()
+const workbench = useWorkbenchStore()
 
-const items = [
-  { path: '/admin/review', name: '案例审核管理', icon: 'Checked' },
-  { path: '/admin/manage', name: '思政标签 & 专业管理', icon: 'CollectionTag' },
-  { path: '/admin/users', name: '用户管理', icon: 'UserFilled' },
-  { path: '/admin/statistics', name: '数据统计看板', icon: 'DataAnalysis' },
-]
+const menu = computed(() => [
+  { path: '/admin/review', label: '审核队列', icon: DocumentChecked, badge: workbench.pendingReviewCount },
+  { path: '/admin/cases', label: '案例管理', icon: Files },
+  { path: '/admin/import', label: '批量导入', icon: Upload },
+  { path: '/admin/dicts', label: '字典维护', icon: CollectionTag },
+  { path: '/admin/users', label: '用户管理', icon: User },
+  { path: '/admin/stats', label: '数据统计', icon: DataAnalysis },
+  { path: '/admin/audit', label: '操作日志', icon: Tickets },
+])
+
+function isActive(path) {
+  return route.path.startsWith(path)
+}
 </script>
 
 <style scoped>
-.admin-layout {
+.admin {
   min-height: calc(100vh - 64px);
 }
 .sidebar {
@@ -49,17 +48,19 @@ const items = [
   bottom: 0;
   left: 0;
   width: 220px;
-  background: #fff;
-  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.04);
+  background: #fffdf8;
+  box-shadow: 1px 0 0 #e6dcc8, 4px 0 18px rgba(122, 20, 32, 0.04);
   padding-top: 12px;
   z-index: 100;
+  overflow-y: auto;
 }
 .sidebar-title {
   font-size: 14px;
   font-weight: 700;
-  color: #909399;
+  color: #8a7a68;
   padding: 12px 24px;
   letter-spacing: 1px;
+  font-family: var(--font-serif);
 }
 .side-item {
   display: flex;
@@ -67,25 +68,25 @@ const items = [
   gap: 10px;
   padding: 13px 24px;
   font-size: 14px;
-  color: #606266;
+  color: #5a4a3a;
   border-left: 3px solid transparent;
   transition: all 0.2s;
 }
 .side-item:hover {
-  color: #409eff;
-  background: #f5f7fa;
+  color: #a61b29;
+  background: #f7f2e7;
 }
 .side-item.active {
-  color: #409eff;
+  color: #a61b29;
   font-weight: 600;
-  background: #ecf5ff;
-  border-left-color: #409eff;
+  background: #f9e4e1;
+  border-left-color: #a61b29;
+}
+.side-badge {
+  margin-left: auto;
 }
 .admin-content {
   margin-left: 220px;
-  padding: 20px;
-}
-.breadcrumb {
-  margin-bottom: 16px;
+  padding: 20px 24px;
 }
 </style>

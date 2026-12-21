@@ -1,69 +1,110 @@
-"""平台统计聚合。"""
-
-from datetime import datetime
+from collections import defaultdict
+from datetime import date
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AiRecord, Case, Profession, Tag, User
+from app.core.validators import SOURCE_TYPES, format_date
+from app.models import Case, CaseVersion, Favorite, IdeologicalTag, Profession, QaRecord
 
 
-async def _count(session: AsyncSession, statement) -> int:
-    """统计子查询行数。"""
-    return (
-        await session.execute(select(func.count()).select_from(statement.subquery()))
+async def home_index_data(session: AsyncSession) -> dict[str, Any]:
+    rows = (
+        await session.execute(
+            select(Case, CaseVersion)
+            .join(CaseVersion, CaseVersion.case_id == Case.id)
+            .where(CaseVersion.review_status == "published")
+        )
+    ).all()
+    total_cases = len(rows)
+    total_ai = sum(1 for case, _ in rows if case.source_type == "ai")
+    total_professions = (
+        await session.execute(select(func.count(Profession.id)).where(Profession.is_active.is_(True)))
     ).scalar_one()
-
-
-async def build_statistics(session: AsyncSession) -> dict[str, object]:
-    """构造管理后台统计页所需数据。"""
-    today_prefix = datetime.now().strftime("%Y-%m-%d")
-
-    category_rows = (
+    total_tags = (
         await session.execute(
-            select(Case.category, func.count())
-            .where(Case.review_status == "已发布")
-            .group_by(Case.category)
+            select(func.count(IdeologicalTag.id)).where(
+                IdeologicalTag.is_active.is_(True), IdeologicalTag.level == 1
+            )
         )
-    ).all()
-    source_rows = (
-        await session.execute(
-            select(Case.source_type, func.count())
-            .where(Case.review_status == "已发布")
-            .group_by(Case.source_type)
-        )
-    ).all()
-
+    ).scalar_one()
+    fav_rows = (await session.execute(select(Favorite.case_id, func.count(Favorite.id)).group_by(Favorite.case_id))).all()
+    qa_rows = (await session.execute(select(QaRecord.case_id, func.count(QaRecord.id)).group_by(QaRecord.case_id))).all()
+    fav_map = {case_id: count for case_id, count in fav_rows}
+    qa_map = {case_id: count for case_id, count in qa_rows}
+    scored: list[tuple[int, date, str, Case, CaseVersion]] = []
+    for case, version in rows:
+        heat = fav_map.get(case.id, 0) + qa_map.get(case.id, 0) * 2
+        scored.append((heat, version.publish_date or date.min, case.case_code, case, version))
+    scored.sort(key=lambda item: (-item[0], -item[1].toordinal(), item[2]))
+    hot_cases = [
+        {
+            "id": case.case_code,
+            "title": version.title or "",
+            "category": version.category or "",
+            "publish_date": format_date(version.publish_date),
+            "heat": heat,
+        }
+        for heat, _, _, case, version in scored[:6]
+    ]
     return {
-        "totalCases": await _count(session, select(Case)),
-        "collectedCaseCount": await _count(
-            session, select(Case).where(Case.review_status == "已发布")
-        ),
-        "totalUsers": await _count(session, select(User)),
-        "todayAiCount": await _count(
-            session,
-            select(AiRecord).where(AiRecord.create_time.like(f"{today_prefix}%")),
-        ),
-        "pendingReviewCount": await _count(
-            session, select(Case).where(Case.review_status == "待审核")
-        ),
-        "categoryDistribution": [
-            {"name": name or "未分类", "count": count} for name, count in category_rows
-        ],
-        "sourceDistribution": [
-            {"name": name or "未知", "value": count} for name, count in source_rows
-        ],
+        "total_cases": total_cases,
+        "total_professions": total_professions,
+        "total_tags": total_tags,
+        "total_ai_generated": total_ai,
+        "hot_cases": hot_cases,
     }
 
 
-async def build_home_index(session: AsyncSession) -> dict[str, int]:
-    """构造首页平台规模数据。"""
+async def admin_statistics(session: AsyncSession) -> dict[str, Any]:
+    cases = (await session.execute(select(Case))).scalars().all()
+    versions = (await session.execute(select(CaseVersion))).scalars().all()
+    by_case: dict[Any, list[CaseVersion]] = defaultdict(list)
+    for version in versions:
+        by_case[version.case_id].append(version)
+    published_cases = 0
+    offline_cases = 0
+    for case in cases:
+        statuses = {version.review_status for version in by_case.get(case.id, [])}
+        if "published" in statuses:
+            published_cases += 1
+        elif "offline" in statuses:
+            offline_cases += 1
+    pending_reviews = sum(1 for version in versions if version.review_status == "pending")
+    from app.models import User
+
+    total_users = (await session.execute(select(func.count(User.id)))).scalar_one()
+    source_counts: dict[str, int] = {source_type: 0 for source_type in SOURCE_TYPES}
+    category_counts: dict[str, int] = defaultdict(int)
+    for case in cases:
+        if case.source_type in source_counts:
+            source_counts[case.source_type] += 1
+        case_versions = by_case.get(case.id, [])
+        representative: CaseVersion | None = None
+        for version in case_versions:
+            if version.review_status == "published":
+                representative = version
+                break
+        if representative is None:
+            for version in case_versions:
+                if version.review_status == "offline":
+                    representative = version
+                    break
+        if representative is None and case_versions:
+            representative = max(case_versions, key=lambda item: item.revision_no)
+        if representative is not None and representative.category:
+            category_counts[representative.category] += 1
     return {
-        "totalCases": await _count(session, select(Case)),
-        "collectedCaseCount": await _count(
-            session, select(Case).where(Case.review_status == "已发布")
-        ),
-        "totalProfessions": await _count(session, select(Profession)),
-        "totalTags": await _count(session, select(Tag)),
-        "totalAiGenerated": await _count(session, select(AiRecord)),
+        "total_cases": len(cases),
+        "published_cases": published_cases,
+        "offline_cases": offline_cases,
+        "pending_reviews": pending_reviews,
+        "total_users": total_users,
+        "source_distribution": [
+            {"type": source_type, "count": source_counts[source_type]} for source_type in SOURCE_TYPES
+        ],
+        "category_distribution": [
+            {"category": category, "count": count} for category, count in sorted(category_counts.items())
+        ],
     }

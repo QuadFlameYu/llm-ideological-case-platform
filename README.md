@@ -26,7 +26,9 @@ npm install --registry=https://registry.npmmirror.com
 npm run dev
 ```
 
-浏览器访问 `http://localhost:5174`，账号 `student01` / `teacher01` / `admin01`，密码均为 `123456`。
+浏览器访问 `http://localhost:5174`，账号 `student01` / `teacher01` / `admin01`，密码均为 `Demo1234`。
+
+> 首次启动若没有 `.env`，脚本会从 `.env.example` 生成本地开发配置；需要与演示一致的 DeepSeek 模型生成效果时，向组内获取 `demo.env` 放到仓库根目录或在 `.env` 中填写 `LLM_API_KEY`。
 
 ## 一、项目目标
 

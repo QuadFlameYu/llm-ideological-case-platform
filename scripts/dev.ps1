@@ -10,8 +10,13 @@ $Py313 = "C:/Users/22975/AppData/Local/Programs/Python/Python313/python.exe"
 
 Write-Host "==> [1/5] 检查 .env" -ForegroundColor Cyan
 if (-not (Test-Path ".env")) {
-    Copy-Item ".env.example" ".env"
-    Write-Host "已从 .env.example 生成 .env，请按需修改数据库密码与 SECRET_KEY。" -ForegroundColor Yellow
+    if (Test-Path "demo.env") {
+        Copy-Item "demo.env" ".env"
+        Write-Host "已从 demo.env 生成 .env（演示环境共享配置）。" -ForegroundColor Yellow
+    } else {
+        Copy-Item ".env.example" ".env"
+        Write-Host "已从 .env.example 生成 .env；如需 DeepSeek 生成，请在 .env 中填写 LLM_API_KEY。" -ForegroundColor Yellow
+    }
 }
 
 Write-Host "==> [2/5] 启动 PostgreSQL" -ForegroundColor Cyan
@@ -62,7 +67,7 @@ Write-Host "  cd frontend" -ForegroundColor Yellow
 Write-Host "  npm install --registry=https://registry.npmmirror.com" -ForegroundColor Yellow
 Write-Host "  npm run dev" -ForegroundColor Yellow
 Write-Host ""
-Write-Host "演示账号：student01 / teacher01 / admin01，密码均为 123456" -ForegroundColor Green
+Write-Host "演示账号：student01 / teacher01 / admin01，密码均为 Demo1234" -ForegroundColor Green
 Write-Host ""
 
 Push-Location "$Root/backend"

@@ -1,234 +1,260 @@
-"""管理员用户管理与操作记录接口。"""
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, or_, select
 
-from app.core.deps import SessionDep, require_roles
-from app.core.response import fail, ok
-from app.core.security import hash_password
-from app.core.timeutil import today_compact
+from app.api.v1.auth import user_public
+from app.core.deps import AdminUser, SessionDep
+from app.core.errors import ApiError
+from app.core.response import ok
+from app.core.security import generate_temp_password, hash_password
+from app.core.validators import validate_password
 from app.models import AuditLog, User
 from app.services.audit import add_audit
+from app.services.cases import iso, now_utc, parse_sort
 
 router = APIRouter(tags=["账号与权限"])
-AdminUser = Annotated[User, Depends(require_roles("admin"))]
-
-ROLE_NAMES = {"student": "学生", "teacher": "教师", "admin": "管理员"}
 
 
-def user_record(user: User) -> dict[str, object]:
-    """返回用户列表行，避免泄露密码哈希。"""
-    return {
-        "id": user.id,
-        "username": user.username,
-        "nickName": user.nick_name,
-        "role": user.role,
-        "status": user.status,
-        "phone": user.phone,
-        "createTime": user.create_time,
-    }
+class CreateUserBody(BaseModel):
+    username: str | None = None
+    nickname: str | None = None
+    password: str | None = None
+    role: str | None = "student"
 
 
-def _normalize_page(page: int, size: int) -> tuple[int, int]:
-    return max(1, page), min(max(1, size), 100)
+class PatchUserBody(BaseModel):
+    role: str | None = None
+    status: str | None = None
 
 
 @router.get("/users", summary="管理员查询用户列表")
 async def list_users(
-    admin: AdminUser,
+    user: AdminUser,
     session: SessionDep,
     page: int = 1,
     size: int = 10,
-    keyword: str = "",
-    role: str = "",
-) -> dict[str, object]:
-    """按关键词与角色筛选用户。"""
-    page, size = _normalize_page(page, size)
+    keyword: str | None = None,
+    role: str | None = None,
+    status: str | None = None,
+    sort: str | None = None,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    size = min(max(1, int(size)), 100)
+    pairs = parse_sort(sort, ("created_at", "username"), "created_at,desc")
     statement = select(User)
-    if keyword:
-        like = f"%{keyword}%"
-        statement = statement.where(
-            User.username.like(like) | User.nick_name.like(like)
-        )
+    if keyword and keyword.strip():
+        like = f"%{keyword.strip()}%"
+        statement = statement.where(or_(User.username.ilike(like), User.nickname.ilike(like)))
     if role:
+        if role not in ("student", "teacher", "admin"):
+            raise ApiError(1002, "role 取值非法", 200)
         statement = statement.where(User.role == role)
-
-    total = (
-        await session.execute(select(func.count()).select_from(statement.subquery()))
-    ).scalar_one()
-    users = (
-        await session.execute(
-            statement.order_by(User.id).offset((page - 1) * size).limit(size)
-        )
-    ).scalars().all()
-
-    return ok(
+    if status:
+        if status not in ("active", "frozen"):
+            raise ApiError(1002, "status 取值非法", 200)
+        statement = statement.where(User.status == status)
+    for field, descending in pairs:
+        column = User.created_at if field == "created_at" else User.username
+        statement = statement.order_by(column.desc() if descending else column.asc())
+    total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+    rows = (await session.execute(statement.offset((page - 1) * size).limit(size))).scalars().all()
+    records = [
         {
-            "total": total,
-            "records": [user_record(user) for user in users],
-            "page": page,
-            "size": size,
+            "id": str(item.id),
+            "username": item.username,
+            "nickname": item.nickname,
+            "role": item.role,
+            "status": item.status,
+            "created_at": iso(item.created_at),
         }
-    )
-
-
-class CreateUserRequest(BaseModel):
-    """管理员创建账号请求。"""
-
-    username: str
-    nickName: str | None = None
-    role: str = "student"
-    phone: str | None = None
-    intro: str | None = None
-    password: str | None = None
+        for item in rows
+    ]
+    return ok({"records": records, "total": total, "page": page, "size": size})
 
 
 @router.post("/users", summary="管理员创建账号")
-async def create_user(
-    payload: CreateUserRequest,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """创建账号，未指定密码时使用初始密码 123456。"""
-    if not payload.username.strip():
-        return fail(400, "请填写登录名")
-    exists = (
-        await session.execute(select(User).where(User.username == payload.username))
-    ).scalar_one_or_none()
-    if exists is not None:
-        return fail(400, "登录名已存在")
-    if payload.role not in ROLE_NAMES:
-        return fail(400, "角色不合法")
-
-    password = payload.password or "123456"
-    user = User(
-        username=payload.username,
-        password_hash=hash_password(password),
-        role=payload.role,
-        nick_name=payload.nickName or payload.username,
-        phone=payload.phone or "",
-        intro=payload.intro or "",
-        status=0,
-        create_time=today_compact(),
+async def create_user(body: CreateUserBody, request: Request, user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    username = (body.username or "").strip()
+    if not username:
+        raise ApiError(1001, "请填写登录名", 200)
+    if len(username) > 64 or len(username) < 2:
+        raise ApiError(1002, "登录名长度应为 2-64 个字符", 200)
+    if not body.password:
+        raise ApiError(1001, "请填写初始密码", 200)
+    validate_password(body.password)
+    role = body.role or "student"
+    if role not in ("student", "teacher", "admin"):
+        raise ApiError(1002, "role 取值非法", 200)
+    existing = (await session.execute(select(User).where(User.username == username))).scalar_one_or_none()
+    if existing is not None:
+        raise ApiError(4003, "用户名已存在", 200)
+    nickname = (body.nickname or username).strip()[:64]
+    created = User(
+        username=username,
+        nickname=nickname,
+        password_hash=hash_password(body.password),
+        role=role,
+        status="active",
     )
-    session.add(user)
+    session.add(created)
     await session.flush()
+    client_ip = request.client.host if request.client else None
     add_audit(
         session,
-        admin,
-        "创建账号",
-        user.username,
-        f"角色：{ROLE_NAMES.get(user.role, user.role)}",
+        operator_id=user.id,
+        action="user_create",
+        target_type="user",
+        target_id=str(created.id),
+        detail={"username": username, "role": role},
+        ip_address=client_ip,
     )
     await session.commit()
-    return ok(
-        {"id": user.id, "username": user.username, "initialPwd": password},
-        "账号已创建",
-    )
-
-
-class UpdateUserRequest(BaseModel):
-    """调整角色或冻结账号。"""
-
-    role: str | None = None
-    status: int | None = None
+    return ok(user_public(created))
 
 
 @router.patch("/users/{user_id}", summary="调整角色或冻结账号")
-async def update_user(
-    user_id: int,
-    payload: UpdateUserRequest,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """调整角色或冻结/解冻账号，并记录操作。"""
-    user = await session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
-
-    if payload.role is not None and payload.role != user.role:
-        if payload.role not in ROLE_NAMES:
-            return fail(400, "角色不合法")
-        previous = user.role
-        user.role = payload.role
-        add_audit(
-            session,
-            admin,
-            "调整角色",
-            user.username,
-            f"角色：{ROLE_NAMES.get(previous, previous)} → "
-            f"{ROLE_NAMES.get(payload.role, payload.role)}",
-        )
-
-    if payload.status is not None and payload.status != user.status:
-        user.status = payload.status
-        if user.status == 1:
-            add_audit(session, admin, "冻结账号", user.username, "账号冻结，令牌失效")
-        else:
-            add_audit(session, admin, "解冻账号", user.username, "账号恢复")
-
+async def patch_user(user_id: str, body: PatchUserBody, request: Request, user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    try:
+        target_id = UUID(user_id)
+    except ValueError:
+        raise ApiError(3000, "用户不存在", 404)
+    target = await session.get(User, target_id)
+    if target is None:
+        raise ApiError(3000, "用户不存在", 404)
+    client_ip = request.client.host if request.client else None
+    if body.role is not None:
+        if body.role not in ("student", "teacher"):
+            raise ApiError(4000, "role 仅可在 student 与 teacher 之间调整", 200)
+        if target.id == user.id:
+            raise ApiError(4000, "不能修改自己的角色", 200)
+        if target.role == "admin":
+            raise ApiError(4000, "不能调整管理员账号的角色", 200)
+        if body.role != target.role:
+            old_role = target.role
+            target.role = body.role
+            target.token_version += 1
+            add_audit(
+                session,
+                operator_id=user.id,
+                action="role_change",
+                target_type="user",
+                target_id=str(target.id),
+                detail=f"{old_role} -> {body.role}",
+                ip_address=client_ip,
+            )
+    if body.status is not None:
+        if body.status not in ("active", "frozen"):
+            raise ApiError(4000, "status 取值非法", 200)
+        if target.id == user.id:
+            raise ApiError(4000, "不能冻结自己的账号", 200)
+        if body.status != target.status:
+            target.status = body.status
+            target.token_version += 1
+            action = "freeze" if body.status == "frozen" else "unfreeze"
+            add_audit(
+                session,
+                operator_id=user.id,
+                action=action,
+                target_type="user",
+                target_id=str(target.id),
+                detail=f"status -> {body.status}",
+                ip_address=client_ip,
+            )
+    target.updated_at = now_utc()
     await session.commit()
-    return ok(user_record(user), "更新成功")
+    return ok(user_public(target))
 
 
 @router.post("/users/{user_id}/reset-password", summary="重置账号密码")
-async def reset_password(
-    user_id: int,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """把指定账号密码重置为初始密码。"""
-    user = await session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
-
-    user.password_hash = hash_password("123456")
-    add_audit(session, admin, "重置密码", user.username, "重置为初始密码")
+async def reset_password(user_id: str, request: Request, user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    try:
+        target_id = UUID(user_id)
+    except ValueError:
+        raise ApiError(3000, "用户不存在", 404)
+    target = await session.get(User, target_id)
+    if target is None:
+        raise ApiError(3000, "用户不存在", 404)
+    temporary = generate_temp_password(12)
+    target.password_hash = hash_password(temporary)
+    target.must_change_password = True
+    target.token_version += 1
+    target.failed_login_count = 0
+    target.locked_until = None
+    target.updated_at = now_utc()
+    client_ip = request.client.host if request.client else None
+    add_audit(
+        session,
+        operator_id=user.id,
+        action="reset_password",
+        target_type="user",
+        target_id=str(target.id),
+        detail={"username": target.username},
+        ip_address=client_ip,
+    )
     await session.commit()
-    return ok({"userId": user.id, "initialPwd": "123456"}, "密码已重置为 123456")
+    return ok({"temporary_password": temporary})
+
+
+def _date_range(date_from: str | None, date_to: str | None) -> tuple[datetime | None, datetime | None]:
+    start = end = None
+    if date_from:
+        try:
+            start = datetime.strptime(date_from, "%Y%m%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            raise ApiError(1002, "date_from 格式应为 YYYYMMDD", 200)
+    if date_to:
+        try:
+            end = datetime.strptime(date_to, "%Y%m%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
+        except ValueError:
+            raise ApiError(1002, "date_to 格式应为 YYYYMMDD", 200)
+    return start, end
 
 
 @router.get("/audit-logs", summary="查询关键操作记录")
-async def list_audit_logs(
-    admin: AdminUser,
+async def audit_logs(
+    user: AdminUser,
     session: SessionDep,
+    operator: str | None = None,
+    action: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     page: int = 1,
     size: int = 10,
-) -> dict[str, object]:
-    """按时间倒序返回操作记录。"""
-    page, size = _normalize_page(page, size)
-    total = (
-        await session.execute(select(func.count()).select_from(AuditLog))
-    ).scalar_one()
-    logs = (
-        await session.execute(
-            select(AuditLog)
-            .order_by(AuditLog.id.desc())
-            .offset((page - 1) * size)
-            .limit(size)
-        )
-    ).scalars().all()
-
-    return ok(
+    sort: str | None = None,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    size = min(max(1, int(size)), 100)
+    pairs = parse_sort(sort, ("created_at",), "created_at,desc")
+    statement = select(AuditLog, User.username).outerjoin(User, User.id == AuditLog.operator_id)
+    if operator and operator.strip():
+        op = operator.strip()
+        like = f"%{op}%"
+        statement = statement.where(or_(User.username.ilike(like), AuditLog.operator_id.cast(str).ilike(like)))
+    if action and action.strip():
+        statement = statement.where(AuditLog.action == action.strip())
+    start, end = _date_range(date_from, date_to)
+    if start is not None:
+        statement = statement.where(AuditLog.created_at >= start)
+    if end is not None:
+        statement = statement.where(AuditLog.created_at < end)
+    for _, descending in pairs:
+        statement = statement.order_by(AuditLog.created_at.desc() if descending else AuditLog.created_at.asc())
+    total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+    rows = (await session.execute(statement.offset((page - 1) * size).limit(size))).all()
+    records = [
         {
-            "total": total,
-            "records": [
-                {
-                    "id": log.id,
-                    "operator": log.operator,
-                    "username": log.username,
-                    "action": log.action,
-                    "target": log.target,
-                    "detail": log.detail,
-                    "time": log.time,
-                }
-                for log in logs
-            ],
-            "page": page,
-            "size": size,
+            "id": str(log.id),
+            "operator_name": username or "匿名",
+            "action": log.action,
+            "target_type": log.target_type,
+            "target_id": log.target_id,
+            "detail": log.detail,
+            "created_at": iso(log.created_at),
         }
-    )
+        for log, username in rows
+    ]
+    return ok({"records": records, "total": total, "page": page, "size": size})

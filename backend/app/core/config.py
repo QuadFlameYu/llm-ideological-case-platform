@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     llm_timeout_seconds: float = Field(default=30, gt=0)
 
+    maxkb_kb_id: str = "default"
+    rate_limit_generate_per_minute: int = 3
+    rate_limit_generate_per_day: int = 20
+    rate_limit_ask_per_minute: int = 10
+
     @field_validator("app_name", "app_host")
     @classmethod
     def validate_non_empty_text(cls, value: str) -> str:

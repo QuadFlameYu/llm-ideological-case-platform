@@ -1,13 +1,8 @@
-"""密码哈希与 JWT 访问令牌。
-
-密码使用标准库 ``hashlib.pbkdf2_hmac`` 加盐哈希，避免额外引入 bcrypt
-等需要本地编译的依赖。访问令牌只携带用户主键，角色与账号状态由每次
-请求查库校验，确保冻结或调整角色后旧令牌立即失效。
-"""
-
 import hashlib
 import hmac
 import os
+import secrets
+import string
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -20,65 +15,50 @@ _SALT_BYTES = 16
 
 
 def hash_password(password: str) -> str:
-    """生成带盐密码哈希，格式为 ``pbkdf2_sha256$轮数$盐$摘要``。"""
     salt = os.urandom(_SALT_BYTES)
-    digest = hashlib.pbkdf2_hmac(
-        _HASH_NAME,
-        password.encode("utf-8"),
-        salt,
-        _ITERATIONS,
-    )
+    digest = hashlib.pbkdf2_hmac(_HASH_NAME, password.encode("utf-8"), salt, _ITERATIONS)
     return f"pbkdf2_{_HASH_NAME}${_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
-    """校验明文密码与已存储哈希是否匹配。"""
     try:
         prefix, iterations_text, salt_hex, digest_hex = stored.split("$")
         iterations = int(iterations_text)
         salt = bytes.fromhex(salt_hex)
     except (ValueError, TypeError):
         return False
-
     if prefix != f"pbkdf2_{_HASH_NAME}":
         return False
-
-    digest = hashlib.pbkdf2_hmac(
-        _HASH_NAME,
-        password.encode("utf-8"),
-        salt,
-        iterations,
-    )
+    digest = hashlib.pbkdf2_hmac(_HASH_NAME, password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(digest.hex(), digest_hex)
 
 
-def create_access_token(user_id: int, expires_minutes: int, secret_key: str) -> str:
-    """签发包含用户主键的短期访问令牌。"""
+def create_access_token(user_id: str, role: str, token_version: int, expires_minutes: int, secret_key: str) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
+        "role": role,
+        "token_version": token_version,
         "iat": now,
         "exp": now + timedelta(minutes=expires_minutes),
     }
     return jwt.encode(payload, secret_key, algorithm=_ALGORITHM)
 
 
-def decode_access_token(token: str, secret_key: str) -> int | None:
-    """解析令牌并返回用户主键；无效或过期时返回 ``None``。"""
+def decode_access_token(token: str, secret_key: str) -> dict[str, Any] | None:
     try:
-        payload: dict[str, Any] = jwt.decode(
-            token,
-            secret_key,
-            algorithms=[_ALGORITHM],
-        )
+        payload = jwt.decode(token, secret_key, algorithms=[_ALGORITHM])
     except jwt.PyJWTError:
         return None
-
-    subject = payload.get("sub")
-    if subject is None:
+    if payload.get("sub") is None:
         return None
+    return payload
 
-    try:
-        return int(subject)
-    except (TypeError, ValueError):
-        return None
+
+def generate_temp_password(length: int = 12) -> str:
+    letters = string.ascii_letters
+    digits = string.digits
+    while True:
+        chars = [secrets.choice(letters + digits) for _ in range(length)]
+        if any(c.isalpha() for c in chars) and any(c.isdigit() for c in chars):
+            return "".join(chars)

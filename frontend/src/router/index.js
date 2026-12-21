@@ -1,92 +1,101 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 
 const routes = [
-  {
-    path: '/login',
-    name: 'Login',
-    component: () => import('@/views/Login.vue'),
-    meta: { noAuth: true, title: '登录' },
-  },
-  {
-    path: '/',
-    name: 'Home',
-    component: () => import('@/views/Home.vue'),
-    meta: { title: '首页' },
-  },
-  {
-    path: '/cases',
-    name: 'CaseList',
-    component: () => import('@/views/CaseList.vue'),
-    meta: { title: '案例库' },
-  },
+  { path: '/login', name: 'Login', component: () => import('@/views/Login.vue'), meta: { public: true, title: '登录' } },
+  { path: '/', name: 'Home', component: () => import('@/views/Home.vue'), meta: { requiresAuth: true, title: '首页' } },
+  { path: '/cases', name: 'CaseList', component: () => import('@/views/CaseList.vue'), meta: { requiresAuth: true, title: '案例库' } },
+  { path: '/cases/:id', name: 'CaseDetail', component: () => import('@/views/CaseDetail.vue'), meta: { requiresAuth: true, title: '案例详情' } },
+  { path: '/profile', name: 'Profile', component: () => import('@/views/Profile.vue'), meta: { requiresAuth: true, title: '个人中心' } },
   {
     path: '/ai-generate',
     name: 'AIGenerate',
     component: () => import('@/views/AIGenerate.vue'),
-    meta: { title: 'AI生成案例', roles: ['teacher', 'admin'] },
+    meta: { requiresAuth: true, roles: ['teacher', 'admin'], title: '生成和上传案例' },
   },
   {
     path: '/ai-records',
     name: 'AIRecords',
     component: () => import('@/views/AIRecords.vue'),
-    meta: { title: '我的生成记录', roles: ['teacher', 'admin'] },
+    meta: { requiresAuth: true, roles: ['teacher', 'admin'], title: '我的生成记录' },
   },
   {
-    path: '/my-cases',
-    name: 'MyCases',
-    component: () => import('@/views/MyCases.vue'),
-    meta: { title: '我的案例', roles: ['teacher', 'admin'] },
+    path: '/teacher',
+    name: 'TeacherWorkbench',
+    component: () => import('@/views/teacher/Workbench.vue'),
+    meta: { requiresAuth: true, roles: ['teacher', 'admin'], title: '教师工作区' },
   },
   {
-    path: '/profile',
-    name: 'Profile',
-    component: () => import('@/views/Profile.vue'),
-    meta: { title: '个人中心' },
+    path: '/teacher/cases/new',
+    name: 'CaseCreate',
+    component: () => import('@/views/teacher/CaseEdit.vue'),
+    meta: { requiresAuth: true, roles: ['teacher', 'admin'], title: '新建案例' },
+  },
+  {
+    path: '/teacher/cases/:id/edit',
+    name: 'CaseEdit',
+    component: () => import('@/views/teacher/CaseEdit.vue'),
+    meta: { requiresAuth: true, roles: ['teacher', 'admin'], title: '编辑案例' },
   },
   {
     path: '/admin',
     component: () => import('@/views/admin/AdminLayout.vue'),
     redirect: '/admin/review',
-    meta: { title: '管理后台', roles: ['admin'] },
+    meta: { requiresAuth: true, roles: ['admin'], title: '管理后台' },
     children: [
       {
         path: 'review',
         name: 'AdminReview',
         component: () => import('@/views/admin/Review.vue'),
-        meta: { title: '案例审核', roles: ['admin'] },
+        meta: { requiresAuth: true, roles: ['admin'], title: '审核队列' },
       },
       {
-        path: 'manage',
-        name: 'AdminManage',
-        component: () => import('@/views/admin/Manage.vue'),
-        meta: { title: '课程标签管理', roles: ['admin'] },
+        path: 'review/:id',
+        name: 'AdminReviewDetail',
+        component: () => import('@/views/admin/Review.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '审核详情' },
+      },
+      {
+        path: 'cases',
+        name: 'AdminCases',
+        component: () => import('@/views/admin/Cases.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '案例管理' },
       },
       {
         path: 'users',
         name: 'AdminUsers',
         component: () => import('@/views/admin/Users.vue'),
-        meta: { title: '用户管理', roles: ['admin'] },
+        meta: { requiresAuth: true, roles: ['admin'], title: '用户管理' },
       },
       {
-        path: 'statistics',
-        name: 'AdminStatistics',
-        component: () => import('@/views/admin/Statistics.vue'),
-        meta: { title: '数据统计', roles: ['admin'] },
+        path: 'import',
+        name: 'AdminImport',
+        component: () => import('@/views/admin/Import.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '批量导入' },
+      },
+      {
+        path: 'dicts',
+        name: 'AdminDicts',
+        component: () => import('@/views/admin/Dicts.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '字典维护' },
+      },
+      {
+        path: 'stats',
+        name: 'AdminStats',
+        component: () => import('@/views/admin/Stats.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '数据统计' },
+      },
+      {
+        path: 'audit',
+        name: 'AdminAudit',
+        component: () => import('@/views/admin/Audit.vue'),
+        meta: { requiresAuth: true, roles: ['admin'], title: '操作日志' },
       },
     ],
   },
-  {
-    path: '/404',
-    name: 'NotFound',
-    component: () => import('@/views/NotFound.vue'),
-    meta: { noAuth: true, title: '404' },
-  },
-  {
-    path: '/:pathMatch(.*)*',
-    redirect: '/404',
-  },
+  { path: '/403', name: 'Forbidden', component: () => import('@/views/Forbidden.vue'), meta: { requiresAuth: true, title: '无权限' } },
+  { path: '/404', name: 'NotFound', component: () => import('@/views/NotFound.vue'), meta: { public: true, title: '页面不存在' } },
+  { path: '/:pathMatch(.*)*', redirect: '/404' },
 ]
 
 const router = createRouter({
@@ -95,33 +104,31 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to) => {
   document.title = to.meta.title ? `${to.meta.title} - 思政案例库` : '思政案例库'
-  const userStore = useUserStore()
-
-  if (to.meta.noAuth) {
-    // 已登录访问登录页 → 跳首页
-    if (to.path === '/login' && userStore.isLogin) {
-      next('/')
-    } else {
-      next()
+  const store = useUserStore()
+  if (to.meta.public) {
+    if (to.path === '/login' && store.isLogin) return { path: '/' }
+    return true
+  }
+  if (!store.isLogin) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (!store.restored) {
+    try {
+      await store.fetchMe()
+    } catch {
+      store.clearAuth()
+      return { path: '/login', query: { redirect: to.fullPath } }
     }
-    return
   }
-
-  if (!userStore.isLogin) {
-    ElMessage.warning('请先登录')
-    next({ path: '/login', query: { redirect: to.fullPath } })
-    return
+  if (store.mustChangePassword && to.path !== '/profile') {
+    return { path: '/profile', query: { force: '1' } }
   }
-
-  if (to.meta.roles && !to.meta.roles.includes(userStore.role)) {
-    ElMessage.error('暂无访问权限')
-    next('/')
-    return
+  if (to.meta.roles && !to.meta.roles.includes(store.role)) {
+    return { path: '/403' }
   }
-
-  next()
+  return true
 })
 
 export default router

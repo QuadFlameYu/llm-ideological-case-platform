@@ -1,104 +1,88 @@
-/** SSE 流式请求解析。
- *
- * 不走 axios，因为 axios 浏览器端不支持逐步读取响应体；这里用 fetch +
- * ReadableStream 按 `event:` / `data:` 解析后端事件，并转换为现有回调。
- */
+import { BizError } from './request'
 
 const API_PREFIX = '/api/v1'
 
-function parseEvent(raw) {
-  let event = 'message'
-  let data = ''
-  for (const line of raw.split('\n')) {
-    if (line.startsWith('event:')) event = line.slice(6).trim()
-    else if (line.startsWith('data:')) data += line.slice(5).trim()
-  }
-  return { event, data }
-}
-
-export async function streamSSE(url, body, { onEvent, onChunk } = {}) {
+export async function streamSSE(url, body, { onEvent, signal } = {}) {
   const token = localStorage.getItem('token')
-  const response = await fetch(`${API_PREFIX}${url}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body || {}),
-  })
-
-  if (!response.ok) {
-    const error = new Error(`请求失败（HTTP ${response.status}）`)
-    error.status = response.status
-    throw error
+  let response
+  try {
+    response = await fetch(`${API_PREFIX}${url}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body || {}),
+      signal,
+    })
+  } catch (error) {
+    if (error.name === 'AbortError') throw error
+    throw new BizError(-1, '网络异常，请稍后重试')
   }
-  if (!response.body) throw new Error('当前浏览器不支持流式响应')
-
+  const contentType = response.headers.get('content-type') || ''
+  const errorPayload = (payload) => {
+    if (payload?.code === 2000) {
+      localStorage.removeItem('token')
+      localStorage.removeItem('userInfo')
+      const current = window.location.pathname + window.location.search
+      if (window.location.pathname !== '/login') {
+        window.location.href = `/login?redirect=${encodeURIComponent(current)}`
+      }
+    }
+    return new BizError(payload?.code ?? response.status, payload?.message || `请求失败（HTTP ${response.status}）`, payload?.data ?? null)
+  }
+  if (!response.ok || contentType.includes('application/json')) {
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    if (payload) throw errorPayload(payload)
+    throw new BizError(response.status, `请求失败（HTTP ${response.status}）`)
+  }
+  if (!response.body) throw new BizError(-1, '当前浏览器不支持流式响应')
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
-  let accumulated = ''
-  const result = {
-    data: null,
-    content: '',
-    evaluation: null,
-    references: [],
-    drafts: [],
-    recordId: null,
-    answer: '',
+  const dispatch = (event, data) => {
+    if (!onEvent) return
+    if (event === 'error') throw new BizError(data?.code ?? 6000, data?.message || 'AI 服务暂不可用')
+    onEvent(event, data)
   }
-
-  const handle = ({ event, data }) => {
-    if (!data) return
-    let payload
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf('\n\n')
+      while (index >= 0) {
+        const raw = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        let event = 'message'
+        const dataLines = []
+        for (const line of raw.split('\n')) {
+          if (line.startsWith(':')) continue
+          if (line.startsWith('event:')) event = line.slice(6).trim()
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+        }
+        if (dataLines.length) {
+          let data
+          try {
+            data = JSON.parse(dataLines.join('\n'))
+          } catch {
+            data = null
+          }
+          if (data) dispatch(event, data)
+        }
+        index = buffer.indexOf('\n\n')
+      }
+    }
+  } finally {
     try {
-      payload = JSON.parse(data)
+      await reader.cancel()
     } catch {
-      return
-    }
-
-    if (event === 'progress') {
-      onEvent && onEvent({
-        type: 'progress',
-        message: payload.message || '',
-        step: payload.index,
-        total: payload.total,
-      })
-    } else if (event === 'content') {
-      accumulated += payload.delta || ''
-      result.content = accumulated
-      onChunk && onChunk(payload.delta || '', accumulated)
-    } else if (event === 'references') {
-      result.references = payload.items || []
-    } else if (event === 'evaluation') {
-      result.evaluation = payload
-    } else if (event === 'done') {
-      result.data = payload.data || null
-      result.evaluation = payload.evaluation || result.evaluation
-      result.drafts = payload.drafts || []
-      result.references = payload.references || result.references
-      result.recordId = payload.record_id || null
-      result.answer = payload.answer || accumulated
-    } else if (event === 'error') {
-      const error = new Error(payload.message || 'AI 服务暂不可用')
-      error.code = payload.code
-      throw error
     }
   }
-
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let index = buffer.indexOf('\n\n')
-    while (index >= 0) {
-      const raw = buffer.slice(0, index)
-      buffer = buffer.slice(index + 2)
-      handle(parseEvent(raw))
-      index = buffer.indexOf('\n\n')
-    }
-  }
-
-  return result
 }

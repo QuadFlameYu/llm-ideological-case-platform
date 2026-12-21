@@ -1,317 +1,291 @@
 <template>
-  <div class="card">
-    <el-tabs v-model="activeTab">
-      <!-- 用户管理（FR-06） -->
-      <el-tab-pane label="用户管理" name="users">
-        <div class="toolbar">
-          <el-input
-            v-model="form.keyword"
-            placeholder="搜索账号 / 姓名"
-            clearable
-            :prefix-icon="Search"
-            style="width: 220px"
-            @keyup.enter="search"
-          />
-          <el-select v-model="form.role" placeholder="全部角色" clearable style="width: 140px" @change="search">
-            <el-option label="学生" value="student" />
-            <el-option label="教师" value="teacher" />
-            <el-option label="管理员" value="admin" />
-          </el-select>
-          <el-button type="primary" @click="search">查询</el-button>
-          <el-button type="primary" plain @click="openCreate">
-            <el-icon class="mr-4"><Plus /></el-icon>创建账号
-          </el-button>
-        </div>
+  <div>
+    <div class="page-header">
+      <h1 class="page-title">用户管理</h1>
+      <el-button type="primary" :icon="Plus" @click="openCreate">新建账号</el-button>
+    </div>
 
-        <el-table v-loading="loading" :data="list" stripe :header-cell-style="{ textAlign: 'center' }" :cell-style="{ textAlign: 'center' }">
-          <el-table-column label="姓名" prop="nickName" width="130" />
-          <el-table-column label="账号" prop="username" width="140" />
-          <el-table-column label="角色" width="130">
-            <template #default="{ row }">
-              <el-tag :type="roleTag(row.role)" size="small" effect="light">{{ roleName(row.role) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="启用状态" width="110">
-            <template #default="{ row }">
-              <el-tag :type="row.status === 0 ? 'success' : 'danger'" size="small">
-                {{ row.status === 0 ? '正常' : '已冻结' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="手机号" prop="phone" width="140" />
-          <el-table-column label="创建时间" prop="createTime" width="120" />
-          <el-table-column label="操作" width="120" fixed="right" align="center">
-            <template #default="{ row }">
-              <el-dropdown trigger="click" @command="(cmd) => handleAction(cmd, row)">
-                <el-button size="small" type="primary" plain>
-                  操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-                </el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="role">
-                      <el-icon><User /></el-icon>修改角色
-                    </el-dropdown-item>
-                    <el-dropdown-item command="freeze">
-                      <el-icon><Lock /></el-icon>{{ row.status === 0 ? '冻结账号' : '解除冻结' }}
-                    </el-dropdown-item>
-                    <el-dropdown-item command="reset" divided>
-                      <el-icon><RefreshRight /></el-icon>重置密码
-                    </el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-empty v-if="!loading && !list.length" description="暂无用户" />
-        <div class="pagination">
-          <el-pagination
-            background
-            layout="total, prev, pager, next"
-            :total="total"
-            :page-size="form.size"
-            :current-page="form.page"
-            @current-change="pageChange"
-          />
-        </div>
-      </el-tab-pane>
-
-      <!-- 操作记录 / 审计日志（FR-07） -->
-      <el-tab-pane label="操作记录" name="logs">
-        <el-table v-loading="logLoading" :data="logs" stripe :header-cell-style="{ textAlign: 'center' }" :cell-style="{ textAlign: 'center' }">
-          <el-table-column label="操作人" prop="operator" width="120" />
-          <el-table-column label="操作类型" prop="action" width="120" />
-          <el-table-column label="操作对象" prop="target" width="140" />
-          <el-table-column label="详情" prop="detail" min-width="240" />
-          <el-table-column label="时间" prop="time" width="150" />
-        </el-table>
-        <el-empty v-if="!logLoading && !logs.length" description="暂无操作记录" />
-        <div class="pagination">
-          <el-pagination
-            background
-            layout="total, prev, pager, next"
-            :total="logTotal"
-            :page-size="logForm.size"
-            :current-page="logForm.page"
-            @current-change="logPageChange"
-          />
-        </div>
-      </el-tab-pane>
-    </el-tabs>
-
-    <!-- 修改角色弹窗 -->
-    <el-dialog v-model="roleDialogVisible" title="修改用户角色" width="420px">
-      <div class="role-row">
-        <span>用户：<b>{{ roleForm.username }}</b></span>
-        <el-select v-model="roleForm.role" style="width: 160px">
+    <div class="card">
+      <div class="filter-row">
+        <el-input v-model="filters.keyword" placeholder="用户名或昵称" clearable class="kw" @keyup.enter="reload" @clear="reload" />
+        <el-select v-model="filters.role" placeholder="全部角色" clearable class="sel" @change="reload">
           <el-option label="学生" value="student" />
           <el-option label="教师" value="teacher" />
           <el-option label="管理员" value="admin" />
         </el-select>
+        <el-select v-model="filters.status" placeholder="全部状态" clearable class="sel" @change="reload">
+          <el-option label="正常" value="active" />
+          <el-option label="已冻结" value="frozen" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="reload">查询</el-button>
       </div>
-      <template #footer>
-        <el-button @click="roleDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmRole">确定</el-button>
-      </template>
-    </el-dialog>
 
-    <!-- 创建账号弹窗（FR-06） -->
-    <el-dialog v-model="createVisible" title="创建账号" width="480px">
+      <el-table :data="records" v-loading="loading" style="width: 100%" class="mt-16">
+        <el-table-column prop="username" label="用户名" min-width="120" />
+        <el-table-column prop="nickname" label="昵称" min-width="120" />
+        <el-table-column label="角色" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="ROLE_TYPES[row.role]">{{ ROLE_LABELS[row.role] }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'danger'">{{ ACCOUNT_STATUS_LABELS[row.status] }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="160" align="center">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="300" fixed="right">
+          <template #default="{ row }">
+            <template v-if="row.id !== currentUserId">
+              <el-button v-if="row.role === 'student'" size="small" link type="primary" @click="changeRole(row, 'teacher')">设为教师</el-button>
+              <el-button v-else-if="row.role === 'teacher'" size="small" link type="primary" @click="changeRole(row, 'student')">设为学生</el-button>
+              <el-button v-if="row.status === 'active'" size="small" link type="warning" @click="toggleStatus(row, 'frozen')">冻结</el-button>
+              <el-button v-else size="small" link type="success" @click="toggleStatus(row, 'active')">解冻</el-button>
+              <el-button size="small" link type="danger" @click="resetPwd(row)">重置密码</el-button>
+            </template>
+            <span v-else class="muted">当前账号</span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div v-if="total > size" class="pagination">
+        <el-pagination background layout="prev, pager, next, total" :total="total" :page-size="size" :current-page="page" @current-change="onPage" />
+      </div>
+    </div>
+
+    <el-dialog v-model="createDialog" title="新建账号" width="460px">
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
-        <el-form-item label="登录名" prop="username">
-          <el-input v-model="createForm.username" placeholder="账号，创建后不可修改" />
+        <el-form-item label="用户名" prop="username">
+          <el-input v-model="createForm.username" maxlength="64" placeholder="2-64 个字符，全局唯一" />
         </el-form-item>
-        <el-form-item label="姓名">
-          <el-input v-model="createForm.nickName" placeholder="选填" />
+        <el-form-item label="昵称" prop="nickname">
+          <el-input v-model="createForm.nickname" maxlength="64" placeholder="显示名称" />
         </el-form-item>
-        <el-form-item label="角色">
-          <el-select v-model="createForm.role" style="width: 100%">
-            <el-option label="学生" value="student" />
-            <el-option label="教师" value="teacher" />
-            <el-option label="管理员" value="admin" />
-          </el-select>
+        <el-form-item label="初始密码" prop="password">
+          <el-input v-model="createForm.password" type="password" show-password :placeholder="PASSWORD_HINT" />
         </el-form-item>
-        <el-form-item label="手机号">
-          <el-input v-model="createForm.phone" placeholder="选填" />
-        </el-form-item>
-        <el-form-item label="初始密码">
-          <el-input v-model="createForm.password" placeholder="默认 123456" />
+        <el-form-item label="角色" prop="role">
+          <el-radio-group v-model="createForm.role">
+            <el-radio-button value="student">学生</el-radio-button>
+            <el-radio-button value="teacher">教师</el-radio-button>
+            <el-radio-button value="admin">管理员</el-radio-button>
+          </el-radio-group>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="confirmCreate">创建</el-button>
+        <el-button @click="createDialog = false">取消</el-button>
+        <el-button type="primary" :loading="creating" :disabled="creating" @click="submitCreate">创建账号</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="tempDialog" title="临时密码" width="420px">
+      <el-alert type="warning" :closable="false" show-icon title="请将临时密码转交用户，此密码仅展示一次" />
+      <div class="temp-box">
+        <div class="temp-label">{{ tempTarget }}</div>
+        <div class="temp-pwd">{{ tempPassword }}</div>
+      </div>
+      <p class="muted">用户首次登录后须先修改密码；重置密码后该账号原有登录状态已失效。</p>
+      <template #footer>
+        <el-button type="primary" @click="tempDialog = false">我已记录</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
-import { Search } from '@element-plus/icons-vue'
+import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUserListApi, createUserApi, updateUserApi, resetUserPwdApi, getAuditLogsApi } from '@/api'
+import { Plus, Search } from '@element-plus/icons-vue'
+import { listUsersApi, createUserApi, patchUserApi, resetUserPasswordApi } from '@/api'
+import {
+  ROLE_LABELS, ROLE_TYPES, ACCOUNT_STATUS_LABELS, PASSWORD_HINT,
+} from '@/api/constants'
+import { useUserStore } from '@/stores/user'
 
-const roleNames = { student: '学生', teacher: '教师', admin: '管理员' }
-const roleTags = { student: 'success', teacher: 'warning', admin: 'danger' }
-const roleName = (r) => roleNames[r] || '未知'
-const roleTag = (r) => roleTags[r] || 'info'
+const userStore = useUserStore()
+const currentUserId = userStore.userInfo?.id
 
-const activeTab = ref('users')
-
-const list = ref([])
+const filters = reactive({ keyword: '', role: '', status: '' })
+const page = ref(1)
+const size = 12
+const records = ref([])
 const total = ref(0)
 const loading = ref(false)
-const form = reactive({ keyword: '', role: '', page: 1, size: 10 })
 
-async function fetchList() {
+const createDialog = ref(false)
+const createFormRef = ref(null)
+const creating = ref(false)
+const createForm = reactive({ username: '', nickname: '', password: '', role: 'student' })
+const createRules = {
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  password: [
+    { required: true, message: '请输入初始密码', trigger: 'blur' },
+    { pattern: /^(?=.*[A-Za-z])(?=.*\d).{8,}$/, message: PASSWORD_HINT, trigger: 'blur' },
+  ],
+}
+
+const tempDialog = ref(false)
+const tempPassword = ref('')
+const tempTarget = ref('')
+
+function formatTime(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function load() {
   loading.value = true
   try {
-    const res = await getUserListApi(form)
-    if (res.code === 0) {
-      list.value = res.data.records
-      total.value = res.data.total
-    }
+    const data = await listUsersApi({
+      keyword: filters.keyword || undefined,
+      role: filters.role || undefined,
+      status: filters.status || undefined,
+      page: page.value,
+      size,
+    })
+    records.value = data.records
+    total.value = data.total
+  } catch {
+    records.value = []
   } finally {
     loading.value = false
   }
 }
-function search() {
-  form.page = 1
-  fetchList()
-}
-function pageChange(p) {
-  form.page = p
-  fetchList()
+
+function reload() {
+  page.value = 1
+  load()
 }
 
-const roleDialogVisible = ref(false)
-const roleForm = reactive({ userId: null, username: '', role: '' })
-
-function handleAction(cmd, row) {
-  if (cmd === 'role') {
-    roleForm.userId = row.id
-    roleForm.username = row.username
-    roleForm.role = row.role
-    roleDialogVisible.value = true
-  } else if (cmd === 'freeze') {
-    toggleFreeze(row)
-  } else if (cmd === 'reset') {
-    resetPwd(row)
-  }
+function onPage(p) {
+  page.value = p
+  load()
 }
 
-async function confirmRole() {
-  const res = await updateUserApi({ userId: roleForm.userId, role: roleForm.role })
-  if (res.code === 0) {
-    ElMessage.success(`已将 ${roleForm.username} 的角色改为${roleName(roleForm.role)}`)
-    roleDialogVisible.value = false
-    fetchList()
-  }
-}
-
-async function toggleFreeze(row) {
-  const target = row.status === 0 ? 1 : 0
-  const action = target === 1 ? '冻结' : '解冻'
-  try {
-    await ElMessageBox.confirm(`确定${action}账号「${row.username}」吗？`, '提示', { type: 'warning' })
-  } catch {
-    return
-  }
-  const res = await updateUserApi({ userId: row.id, status: target })
-  if (res.code === 0) {
-    ElMessage.success(`已${action}`)
-    fetchList()
-  }
-}
-
-async function resetPwd(row) {
-  try {
-    await ElMessageBox.confirm(`确定重置「${row.username}」的密码吗？重置后为默认密码 123456。`, '提示', { type: 'warning' })
-  } catch {
-    return
-  }
-  const res = await resetUserPwdApi(row.id)
-  if (res.code === 0) {
-    ElMessage.success(res.data?.initialPwd ? `密码已重置为 ${res.data.initialPwd}` : '密码已重置')
-  }
-}
-
-// ===== 创建账号 =====
-const createVisible = ref(false)
-const creating = ref(false)
-const createFormRef = ref(null)
-const createForm = reactive({ username: '', nickName: '', role: 'student', phone: '', password: '' })
-const createRules = {
-  username: [{ required: true, message: '请输入登录名', trigger: 'blur' }],
-}
 function openCreate() {
-  Object.assign(createForm, { username: '', nickName: '', role: 'student', phone: '', password: '' })
-  createVisible.value = true
+  Object.assign(createForm, { username: '', nickname: '', password: '', role: 'student' })
+  createDialog.value = true
 }
-async function confirmCreate() {
+
+async function submitCreate() {
   await createFormRef.value.validate()
   creating.value = true
   try {
-    const res = await createUserApi(createForm)
-    if (res.code === 0) {
-      ElMessage.success(`账号已创建，初始密码 ${res.data.initialPwd}`)
-      createVisible.value = false
-      fetchList()
-    } else {
-      ElMessage.error(res.message)
-    }
+    await createUserApi({ ...createForm })
+    ElMessage.success('账号创建成功')
+    createDialog.value = false
+    reload()
+  } catch {
   } finally {
     creating.value = false
   }
 }
 
-// ===== 操作记录 =====
-const logs = ref([])
-const logTotal = ref(0)
-const logLoading = ref(false)
-const logForm = reactive({ page: 1, size: 10 })
-async function fetchLogs() {
-  logLoading.value = true
+async function changeRole(row, role) {
+  const label = role === 'teacher' ? '设为教师' : '设为学生'
   try {
-    const res = await getAuditLogsApi(logForm)
-    if (res.code === 0) {
-      logs.value = res.data.records
-      logTotal.value = res.data.total
-    }
-  } finally {
-    logLoading.value = false
+    await ElMessageBox.confirm(`确认将「${row.username}」${label}？变更后该账号需重新登录。`, label, {
+      confirmButtonText: label,
+      cancelButtonText: '取消',
+      type: 'info',
+    })
+  } catch {
+    return
+  }
+  try {
+    await patchUserApi(row.id, { role })
+    ElMessage.success('角色已调整')
+    load()
+  } catch {
   }
 }
-function logPageChange(p) {
-  logForm.page = p
-  fetchLogs()
+
+async function toggleStatus(row, status) {
+  const label = status === 'frozen' ? '冻结' : '解冻'
+  try {
+    await ElMessageBox.confirm(`确认${label}账号「${row.username}」？${status === 'frozen' ? '冻结后该账号无法登录，既有令牌立即失效。' : ''}`, `${label}账号`, {
+      confirmButtonText: label,
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await patchUserApi(row.id, { status })
+    ElMessage.success(`已${label}`)
+    load()
+  } catch {
+  }
 }
 
-onMounted(() => {
-  fetchList()
-  fetchLogs()
-})
+async function resetPwd(row) {
+  try {
+    await ElMessageBox.confirm(`确认重置「${row.username}」的密码？重置后该账号原有登录状态失效，需使用临时密码登录并修改密码。`, '重置密码', {
+      confirmButtonText: '重置密码',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    const data = await resetUserPasswordApi(row.id)
+    tempPassword.value = data.temporary_password
+    tempTarget.value = row.username
+    tempDialog.value = true
+  } catch {
+  }
+}
+
+onMounted(load)
 </script>
 
 <style scoped>
-.toolbar {
+.filter-row {
   display: flex;
-  gap: 10px;
-  margin-bottom: 16px;
   flex-wrap: wrap;
+  gap: 10px;
 }
-.mr-4 {
-  margin-right: 4px;
+.kw {
+  width: 220px;
+}
+.sel {
+  width: 140px;
 }
 .pagination {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
 }
-.role-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.muted {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.temp-box {
+  margin: 16px 0 8px;
+  padding: 16px;
+  border-radius: 8px;
+  background: #faf6ec;
+  border: 1px dashed var(--border-color);
+  text-align: center;
+}
+.temp-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.temp-pwd {
+  margin-top: 8px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--primary);
+  font-family: monospace;
+  user-select: all;
 }
 </style>

@@ -1,496 +1,661 @@
-"""管理后台：审核、案例维护、字典与统计接口。"""
+import logging
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import quote
+from uuid import UUID
 
-from typing import Annotated, Any
-
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from app.api.v1.teacher_cases import (
-    CasePayload,
-    FIELD_MAP,
-    case_to_teacher,
+from app.core.deps import AdminUser, CaseAdmin, Importer, Reviewer, SessionDep
+from app.core.errors import ApiError
+from app.core.response import ok
+from app.core.validators import (
+    CATEGORIES,
+    REVIEW_STATUSES,
+    content_safety_issues,
+    missing_fields,
+    parse_str_list,
+    validate_case_payload,
 )
-from app.core.deps import CurrentUser, SessionDep, require_roles
-from app.core.response import fail, ok
-from app.core.timeutil import now_text, today_compact
-from app.models import Case, Profession, Tag, User
+from app.models import (
+    Case,
+    CaseImportBatch,
+    CaseMaxkbDocument,
+    CaseVersion,
+    IdeologicalTag,
+    Profession,
+    User,
+)
+from app.services import export as export_service
+from app.services import kb
 from app.services.audit import add_audit
-from app.services.cases import find_case, next_case_no, normalize_page
-from app.services.stats import build_statistics
+from app.services.cases import (
+    editing_version,
+    find_case,
+    formal_version,
+    iso,
+    next_case_code,
+    now_utc,
+    offline_case,
+    parse_sort,
+    review_case,
+    update_draft,
+)
+from app.services.dicts import (
+    load_professions_by_name,
+    load_tags_by_name,
+    resolve_profession_ids,
+    resolve_tag_ids,
+    set_version_relations,
+    version_relations,
+)
+from app.services.stats import admin_statistics
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["管理后台"])
-AdminUser = Annotated[User, Depends(require_roles("admin"))]
-
-VALID_REVIEW_STATUSES = {"已发布", "需补充", "审核驳回"}
-VALID_CASE_STATUSES = {"草稿", "待审核", "需补充", "审核驳回", "已发布", "已下线"}
 
 
-class AdminCasePayload(CasePayload):
-    """管理员维护案例时可额外调整状态。"""
+class ReviewBody(BaseModel):
+    result: str | None = None
+    opinion: str | None = None
 
-    review_status: str | None = None
+
+class BatchReviewBody(BaseModel):
+    ids: list[str] | None = None
+    result: str | None = None
+    opinion: str | None = None
 
 
-@router.get("/admin/reviews", summary="审核队列")
-async def list_reviews(
-    admin: AdminUser,
+class OfflineBody(BaseModel):
+    reason: str | None = None
+
+
+def _parse_day(value: str | None, field: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value.strip(), "%Y%m%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ApiError(1002, f"{field} 格式应为 YYYYMMDD", 200)
+
+
+@router.get("/admin/reviews", summary="待审核队列")
+async def review_queue(
+    user: Reviewer,
     session: SessionDep,
+    keyword: str | None = None,
+    category: str | None = None,
+    submit_from: str | None = None,
+    submit_to: str | None = None,
     page: int = 1,
     size: int = 10,
-    status: str | None = None,
-) -> dict[str, object]:
-    """返回待审核与历史提交记录，供管理页筛选。"""
-    page, size = normalize_page(page, size)
-    statement = select(Case)
-    if status:
-        statement = statement.where(Case.review_status == status)
-
-    total = (
-        await session.execute(select(func.count()).select_from(statement.subquery()))
-    ).scalar_one()
-    cases = (
-        await session.execute(
-            statement.order_by(Case.submit_time.desc(), Case.id.desc())
-            .offset((page - 1) * size)
-            .limit(size)
-        )
-    ).scalars().all()
-
-    return ok(
-        {
-            "total": total,
-            "records": [case_to_teacher(case) for case in cases],
-            "page": page,
-            "size": size,
-        }
+    sort: str | None = None,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    size = min(max(1, int(size)), 100)
+    pairs = parse_sort(sort, ("updated_at",), "updated_at,asc")
+    statement = (
+        select(CaseVersion, Case, User.username)
+        .join(Case, Case.id == CaseVersion.case_id)
+        .join(User, User.id == CaseVersion.created_by)
+        .where(CaseVersion.review_status == "pending")
     )
-
-
-class ReviewRequest(BaseModel):
-    """审核请求，兼容前端 rejectReason 字段名。"""
-
-    status: str
-    opinion: str = ""
-    rejectReason: str = ""
+    if keyword and keyword.strip():
+        statement = statement.where(CaseVersion.title.ilike(f"%{keyword.strip()}%"))
+    if category:
+        if category not in CATEGORIES:
+            raise ApiError(1002, "category 取值非法", 200)
+        statement = statement.where(CaseVersion.category == category)
+    start = _parse_day(submit_from, "submit_from")
+    end = _parse_day(submit_to, "submit_to")
+    if start is not None:
+        statement = statement.where(CaseVersion.updated_at >= start)
+    if end is not None:
+        statement = statement.where(CaseVersion.updated_at < end + timedelta(days=1))
+    for _, descending in pairs:
+        statement = statement.order_by(
+            CaseVersion.updated_at.desc() if descending else CaseVersion.updated_at.asc()
+        )
+    statement = statement.order_by(CaseVersion.updated_at.asc())
+    total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+    rows = (await session.execute(statement.offset((page - 1) * size).limit(size))).all()
+    case_ids = [case.id for _, case, _ in rows]
+    failed_ids: set[Any] = set()
+    if case_ids:
+        failed_ids = set(
+            (
+                await session.execute(
+                    select(CaseMaxkbDocument.case_id).where(
+                        CaseMaxkbDocument.case_id.in_(case_ids),
+                        CaseMaxkbDocument.sync_status == "failed",
+                    )
+                )
+            ).scalars().all()
+        )
+    records = [
+        {
+            "id": case.case_code,
+            "title": version.title or "",
+            "category": version.category or "",
+            "source": version.source or "",
+            "submitter_name": username,
+            "sync_status": "failed" if case.id in failed_ids else None,
+            "updated_at": iso(version.updated_at),
+            "revision_no": version.revision_no,
+            "source_type": case.source_type,
+        }
+        for version, case, username in rows
+    ]
+    return ok({"records": records, "total": total, "page": page, "size": size})
 
 
 @router.post("/admin/cases/{case_ref}/review", summary="审核案例")
-async def review_case(
-    case_ref: str,
-    payload: ReviewRequest,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """通过、需补充或驳回，并记录审核意见。"""
+async def review(case_ref: str, body: ReviewBody, request: Request, user: Reviewer, session: SessionDep) -> dict[str, Any]:
+    if not body.result:
+        raise ApiError(1001, "缺少审核结果 result", 200)
     case = await find_case(session, case_ref)
     if case is None:
-        raise HTTPException(status_code=404, detail="案例不存在")
-    if payload.status not in VALID_REVIEW_STATUSES:
-        return fail(400, "审核状态不合法")
+        raise ApiError(3000, "案例不存在", 404)
+    data = await review_case(session, request.app.state.settings, user, case, body.result, body.opinion)
+    return ok(data)
 
-    case.review_status = payload.status
-    case.reject_reason = payload.opinion or payload.rejectReason
-    case.reviewer_id = admin.id
-    case.review_time = now_text()
-    case.update_time = now_text()
 
-    action = "审核通过" if payload.status == "已发布" else f"审核{payload.status}"
-    add_audit(
-        session,
-        admin,
-        action,
-        case.case_no,
-        f"{case.title}｜{case.reject_reason or '无意见'}",
+@router.post("/admin/reviews/batch", summary="批量审核")
+async def batch_review(body: BatchReviewBody, request: Request, user: Reviewer, session: SessionDep) -> dict[str, Any]:
+    if not body.ids:
+        raise ApiError(1001, "缺少案例编号列表 ids", 200)
+    if len(body.ids) > 200:
+        raise ApiError(1002, "单次批量审核最多 200 条", 200)
+    if not body.result:
+        raise ApiError(1001, "缺少审核结果 result", 200)
+    if body.result not in ("approved", "needs_supplement", "rejected"):
+        raise ApiError(1002, "result 取值非法", 200)
+    if body.result in ("needs_supplement", "rejected") and not (body.opinion or "").strip():
+        raise ApiError(1001, "请填写审核意见", 200)
+    settings = request.app.state.settings
+    reviewer_id = user.id
+
+    class _Actor:
+        def __init__(self, actor_id):
+            self.id = actor_id
+
+    actor = _Actor(reviewer_id)
+    results: list[dict[str, Any]] = []
+    for ref in body.ids:
+        try:
+            case = await find_case(session, ref)
+            if case is None:
+                raise ApiError(3000, "案例不存在", 404)
+            data = await review_case(session, settings, actor, case, body.result, body.opinion, commit=True)
+            results.append({"id": ref, "code": 0, "message": "ok", "review_status": data["review_status"]})
+        except ApiError as exc:
+            await session.rollback()
+            status = None
+            case = await find_case(session, ref)
+            if case is not None:
+                ev = await editing_version(session, case.id)
+                formal = await formal_version(session, case.id)
+                status = ev.review_status if ev is not None else (formal.review_status if formal is not None else None)
+            results.append({"id": ref, "code": exc.code, "message": exc.message, "review_status": status})
+        except Exception:
+            logger.exception("批量审核失败 id=%s", ref)
+            await session.rollback()
+            results.append({"id": ref, "code": 7000, "message": "服务器内部错误", "review_status": None})
+    succeeded = sum(1 for item in results if item["code"] == 0)
+    return ok({"total": len(body.ids), "succeeded": succeeded, "failed": len(body.ids) - succeeded, "results": results})
+
+
+def _admin_case_statement(
+    keyword: str | None,
+    review_status: str | None,
+    category: str | None,
+    sort: str | None,
+):
+    pairs = parse_sort(sort, ("publish_date", "updated_at"), "updated_at,desc")
+    statement = (
+        select(CaseVersion, Case, User.username)
+        .join(Case, Case.id == CaseVersion.case_id)
+        .outerjoin(User, User.id == CaseVersion.created_by)
     )
-    await session.commit()
-    return ok(
-        {"caseSubmitId": case.id, "status": case.review_status},
-        "操作成功",
-    )
+    if keyword and keyword.strip():
+        statement = statement.where(CaseVersion.title.ilike(f"%{keyword.strip()}%"))
+    if review_status:
+        if review_status not in REVIEW_STATUSES:
+            raise ApiError(1002, "review_status 取值非法", 200)
+        statement = statement.where(CaseVersion.review_status == review_status)
+    if category:
+        if category not in CATEGORIES:
+            raise ApiError(1002, "category 取值非法", 200)
+        statement = statement.where(CaseVersion.category == category)
+    for field, descending in pairs:
+        if field == "publish_date":
+            order = CaseVersion.publish_date.desc() if descending else CaseVersion.publish_date.asc()
+            statement = statement.order_by(order.nulls_last())
+        else:
+            statement = statement.order_by(
+                CaseVersion.updated_at.desc() if descending else CaseVersion.updated_at.asc()
+            )
+    statement = statement.order_by(CaseVersion.updated_at.desc(), Case.case_code.asc())
+    return statement
 
 
-@router.get("/admin/cases", summary="全量案例查询")
-async def list_all_cases(
-    admin: AdminUser,
+@router.get("/admin/cases", summary="全部案例查询")
+async def admin_cases(
+    user: CaseAdmin,
     session: SessionDep,
+    keyword: str | None = None,
+    review_status: str | None = None,
+    category: str | None = None,
     page: int = 1,
     size: int = 10,
-    status: str | None = None,
-    category: str | None = None,
-    keyword: str = "",
-) -> dict[str, object]:
-    """管理员查看所有状态的案例。"""
-    page, size = normalize_page(page, size)
-    statement = select(Case)
-    if status:
-        statement = statement.where(Case.review_status == status)
-    if category:
-        statement = statement.where(Case.category == category)
-    if keyword:
-        like = f"%{keyword}%"
-        statement = statement.where(Case.title.ilike(like))
-
-    total = (
-        await session.execute(select(func.count()).select_from(statement.subquery()))
-    ).scalar_one()
-    cases = (
-        await session.execute(
-            statement.order_by(Case.update_time.desc(), Case.id.desc())
-            .offset((page - 1) * size)
-            .limit(size)
-        )
-    ).scalars().all()
-
-    return ok(
+    sort: str | None = None,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    size = min(max(1, int(size)), 100)
+    statement = _admin_case_statement(keyword, review_status, category, sort)
+    total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+    rows = (await session.execute(statement.offset((page - 1) * size).limit(size))).all()
+    records = [
         {
-            "total": total,
-            "records": [case_to_teacher(case) for case in cases],
-            "page": page,
-            "size": size,
+            "id": case.case_code,
+            "title": version.title or "",
+            "category": version.category or "",
+            "review_status": version.review_status,
+            "source": version.source or "",
+            "submitter_name": username or "",
+            "updated_at": iso(version.updated_at),
+            "revision_no": version.revision_no,
+            "source_type": case.source_type,
         }
+        for version, case, username in rows
+    ]
+    return ok({"records": records, "total": total, "page": page, "size": size})
+
+
+@router.patch("/admin/cases/{case_ref}", summary="编辑案例（管理员）")
+async def admin_patch_case(case_ref: str, body: dict[str, Any], user: CaseAdmin, session: SessionDep) -> dict[str, Any]:
+    case = await find_case(session, case_ref)
+    if case is None:
+        raise ApiError(3000, "案例不存在", 404)
+    data = await update_draft(session, case, user, body)
+    await session.commit()
+    return ok(data)
+
+
+@router.post("/admin/cases/{case_ref}/offline", summary="案例下线")
+async def admin_offline(case_ref: str, body: OfflineBody, request: Request, user: CaseAdmin, session: SessionDep) -> dict[str, Any]:
+    case = await find_case(session, case_ref)
+    if case is None:
+        raise ApiError(3000, "案例不存在", 404)
+    data = await offline_case(session, request.app.state.settings, user, case, body.reason or "")
+    return ok(data)
+
+
+@router.post("/admin/cases/import", summary="语料导入")
+async def import_cases(
+    request: Request,
+    user: Importer,
+    session: SessionDep,
+    file: UploadFile = File(...),
+    dry_run: str = Form("false"),
+    origin: str = Form("manual"),
+) -> dict[str, Any]:
+    if origin not in ("manual", "crawler"):
+        raise ApiError(1002, "origin 取值非法", 200)
+    content = await file.read()
+    filename = file.filename or "import.csv"
+    if len(content) > 20 * 1024 * 1024:
+        raise ApiError(1002, "文件大小不能超过 20MB", 200)
+    if not filename.lower().endswith(".csv"):
+        raise ApiError(1002, "仅支持 CSV 文件", 200)
+    rows = export_service.decode_csv(content)
+    is_dry = str(dry_run).strip().lower() == "true"
+    tags = await load_tags_by_name(session)
+    professions = await load_professions_by_name(session)
+    errors: list[dict[str, Any]] = []
+    valid_rows: list[tuple[int, dict[str, Any], list[UUID], list[UUID], dict[str, Any]]] = []
+    for line_no, record in rows:
+        try:
+            raw_payload: dict[str, Any] = {}
+            for key in ("title", "category", "source", "source_url", "background", "process", "result", "teaching_value", "version"):
+                if record.get(key):
+                    raw_payload[key] = record[key]
+            if record.get("publish_date"):
+                raw_payload["publish_date"] = record["publish_date"]
+            if record.get("collect_date"):
+                raw_payload["collect_date"] = record["collect_date"]
+            if record.get("content") or record.get("document_url"):
+                raw_payload["document_url"] = record.get("content") or record.get("document_url")
+            raw_payload["keywords"] = parse_str_list(record.get("keywords"), "keywords")
+            raw_payload["professional_knowledge"] = parse_str_list(record.get("professional_knowledge"), "professional_knowledge")
+            profession_names = parse_str_list(record.get("profession"), "profession")
+            tag_names = parse_str_list(record.get("ideological_elements"), "ideological_elements")
+            data = validate_case_payload(raw_payload)
+            tag_ids = resolve_tag_ids(tag_names, tags)
+            profession_ids = resolve_profession_ids(profession_names, professions)
+            checks = {
+                "title": data.get("title", ""),
+                "category": data.get("category"),
+                "source": data.get("source", ""),
+                "source_url": data.get("source_url", ""),
+                "background": data.get("background", ""),
+                "process": data.get("process", ""),
+                "result": data.get("result", ""),
+                "teaching_value": data.get("teaching_value", ""),
+                "keywords": data.get("keywords", []),
+                "professional_knowledge": data.get("professional_knowledge", []),
+                "profession": profession_names,
+                "ideological_elements": tag_names,
+            }
+            missing = missing_fields(checks)
+            if missing:
+                raise ApiError(4001, "缺少或未达标字段：" + ", ".join(missing), 200)
+            issues = content_safety_issues(checks)
+            if issues:
+                raise ApiError(5000, "内容安全校验未通过：" + "、".join(issues), 200)
+            valid_rows.append((line_no, data, tag_ids, profession_ids, checks))
+        except ApiError as exc:
+            errors.append({"row": line_no, "reason": exc.message})
+    total = len(rows)
+    if is_dry:
+        return ok({"total": total, "succeeded": len(valid_rows), "failed": len(errors), "errors": errors})
+    batch = CaseImportBatch(
+        operator_id=user.id,
+        filename=filename[:255],
+        origin=origin,
+        total_rows=total,
+        success_rows=0,
+        failed_rows=0,
     )
-
-
-@router.patch("/admin/cases/{case_ref}", summary="维护案例")
-async def update_case(
-    case_ref: str,
-    payload: AdminCasePayload,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """管理员可编辑任意状态的案例字段，包括重新发布。"""
-    case = await find_case(session, case_ref)
-    if case is None:
-        raise HTTPException(status_code=404, detail="案例不存在")
-
-    if payload.review_status is not None:
-        if payload.review_status not in VALID_CASE_STATUSES:
-            return fail(400, "案例状态不合法")
-        case.review_status = payload.review_status
-
-    for field, column in FIELD_MAP.items():
-        value = getattr(payload, field)
-        if value is not None:
-            setattr(case, column, value)
-    case.update_time = now_text()
+    session.add(batch)
     await session.commit()
-    return ok(case_to_teacher(case), "更新成功")
-
-
-@router.delete("/admin/cases/{case_ref}", summary="删除案例")
-async def delete_case(
-    case_ref: str,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """管理员删除案例。"""
-    case = await find_case(session, case_ref)
-    if case is None:
-        raise HTTPException(status_code=404, detail="案例不存在")
-
-    await session.delete(case)
-    await session.commit()
-    return ok(None, "删除成功")
-
-
-class OfflineRequest(BaseModel):
-    reason: str = ""
-
-
-@router.post("/admin/cases/{case_ref}/offline", summary="下线案例")
-async def offline_case(
-    case_ref: str,
-    payload: OfflineRequest,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """仅已发布案例可下线，下线后停止对外展示。"""
-    case = await find_case(session, case_ref)
-    if case is None:
-        raise HTTPException(status_code=404, detail="案例不存在")
-    if case.review_status != "已发布":
-        return fail(400, "仅“已发布”案例可下线")
-
-    case.review_status = "已下线"
-    case.offline_reason = payload.reason
-    case.update_time = now_text()
+    await session.refresh(batch)
+    settings = request.app.state.settings
+    succeeded = 0
+    for line_no, data, tag_ids, profession_ids, checks in valid_rows:
+        try:
+            async with session.begin_nested():
+                case = Case(
+                    case_code=await next_case_code(session),
+                    source_type=origin,
+                    import_batch_id=batch.id,
+                    created_by=user.id,
+                )
+                session.add(case)
+                await session.flush()
+                now = now_utc()
+                version = CaseVersion(
+                    case_id=case.id,
+                    revision_no=1,
+                    schema_version=str(data.get("version") or "V1.1"),
+                    review_status="pending",
+                    collect_date=data.get("collect_date") or date.today(),
+                    keywords=data.get("keywords", []),
+                    professional_knowledge=data.get("professional_knowledge", []),
+                    created_by=user.id,
+                    updated_by=user.id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                for key in ("title", "source", "source_url", "category", "background", "process", "result", "teaching_value"):
+                    if key in data:
+                        setattr(version, key, data[key])
+                version.document_url = data.get("document_url")
+                version.publish_date = data.get("publish_date")
+                session.add(version)
+                await session.flush()
+                await set_version_relations(session, version.id, tag_ids, profession_ids)
+                if origin == "crawler":
+                    ok_kb, error = await kb.sync_case_document(
+                        session, settings, case, version, checks["ideological_elements"], checks["profession"]
+                    )
+                    if ok_kb:
+                        version.review_status = "published"
+                        version.published_at = now
+                    else:
+                        version.review_status = "draft"
+                        errors.append({"row": line_no, "reason": f"知识库同步失败，已保留为草稿，可重试（{error}）"})
+            succeeded += 1
+        except ApiError as exc:
+            errors.append({"row": line_no, "reason": exc.message})
+        except Exception:
+            logger.exception("导入行写入失败 row=%s", line_no)
+            errors.append({"row": line_no, "reason": "写入失败"})
+    batch.success_rows = succeeded
+    batch.failed_rows = total - succeeded
+    batch.error_report = errors
+    client_ip = request.client.host if request.client else None
     add_audit(
         session,
-        admin,
-        "下线案例",
-        case.case_no,
-        f"下线原因：{payload.reason or '未填写'}",
+        operator_id=user.id,
+        action="import",
+        target_type="case_batch",
+        target_id=str(batch.id),
+        detail={"filename": batch.filename, "origin": origin, "total": total, "succeeded": succeeded, "failed": total - succeeded},
+        ip_address=client_ip,
     )
     await session.commit()
-    return ok(case_to_teacher(case), "已下线")
+    return ok({"total": total, "succeeded": succeeded, "failed": total - succeeded, "errors": errors})
 
 
-@router.post("/admin/cases/import", summary="批量导入案例")
-async def import_cases(
-    rows: list[CasePayload],
-    admin: AdminUser,
+@router.get("/admin/cases/export", summary="案例批量导出")
+async def export_cases(
+    request: Request,
+    user: CaseAdmin,
     session: SessionDep,
-) -> dict[str, object]:
-    """按字段规范批量导入，缺标题或分类的行记为失败。"""
-    success = 0
-    failed: list[str] = []
-
-    for row in rows:
-        if not (row.title and row.category):
-            failed.append(row.title or "(未命名)")
-            continue
-
-        case = Case(
-            case_no=await next_case_no(session),
-            title=row.title or "",
-            category=row.category or "",
-            source=row.source or "批量导入",
-            source_url=row.source_url or "",
-            source_type="人工导入",
-            publish_date=row.publish_date or today_compact(),
-            collect_date=today_compact(),
-            version=row.version or "V1.1",
-            review_status="已发布",
-            background=row.background or "",
-            content=row.content or "",
-            process=row.process or "",
-            result=row.result or "",
-            profession=row.profession or [],
-            keywords=row.keywords or [],
-            professional_knowledge=row.professional_knowledge or [],
-            ideological_elements=row.ideological_elements or [],
-            teaching_value=row.teaching_value or "",
-            submitter_name="批量导入",
-            create_time=today_compact(),
-        )
-        session.add(case)
-        await session.flush()
-        success += 1
-
-    await session.commit()
-    return ok(
-        {"success": success, "fail": failed},
-        f"导入完成：成功 {success} 条",
-    )
-
-
-def _csv_cell(value: Any) -> str:
-    text = str(value if value is not None else "")
-    if any(char in text for char in (",", '"', "\n")):
-        return '"' + text.replace('"', '""') + '"'
-    return text
-
-
-@router.get("/admin/cases/export", summary="导出案例")
-async def export_cases(admin: AdminUser, session: SessionDep) -> Response:
-    """导出已发布案例为 CSV，带 UTF-8 BOM 以便 Excel 正确打开。"""
-    cases = (
-        await session.execute(
-            select(Case).where(Case.review_status == "已发布").order_by(Case.id)
-        )
-    ).scalars().all()
-
-    header = [
-        "id",
-        "title",
-        "source",
-        "publish_date",
-        "category",
-        "review_status",
-        "profession",
-        "keywords",
-        "ideological_elements",
+    keyword: str | None = None,
+    review_status: str | None = None,
+    category: str | None = None,
+    sort: str | None = None,
+) -> Response:
+    statement = _admin_case_statement(keyword, review_status, category, sort)
+    rows = (await session.execute(statement)).all()
+    relations = await version_relations(session, [version.id for version, _, _ in rows])
+    csv_rows = [
+        export_service.version_csv_row(case, version, relations[version.id])
+        for version, case, _ in rows
     ]
-    lines = [",".join(header)]
-    for case in cases:
-        lines.append(
-            ",".join(
-                [
-                    _csv_cell(case.case_no),
-                    _csv_cell(case.title),
-                    _csv_cell(case.source),
-                    _csv_cell(case.publish_date),
-                    _csv_cell(case.category),
-                    _csv_cell(case.review_status),
-                    _csv_cell("|".join(case.profession or [])),
-                    _csv_cell("|".join(case.keywords or [])),
-                    _csv_cell("|".join(case.ideological_elements or [])),
-                ]
-            )
-        )
-
-    content = "﻿" + "\n".join(lines)
-    return Response(
-        content=content,
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="cases_{today_compact()}.csv"'
-        },
+    content = export_service.build_csv(csv_rows)
+    client_ip = request.client.host if request.client else None
+    add_audit(
+        session,
+        operator_id=user.id,
+        action="export",
+        target_type="case",
+        target_id="export",
+        detail={"count": len(rows), "keyword": keyword, "review_status": review_status, "category": category},
+        ip_address=client_ip,
     )
+    await session.commit()
+    date_text = datetime.now().strftime("%Y%m%d")
+    utf8_name = f"案例导出_{date_text}.csv"
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"cases_export_{date_text}.csv\"; filename*=UTF-8''{quote(utf8_name)}"
+    }
+    return Response(content=content, media_type="text/csv; charset=utf-8", headers=headers)
 
 
-def tag_record(tag: Tag) -> dict[str, object]:
+def _tag_dict(tag: IdeologicalTag) -> dict[str, Any]:
     return {
-        "id": tag.id,
+        "id": str(tag.id),
         "name": tag.name,
-        "useCount": tag.use_count,
-        "status": tag.status,
-        "createTime": tag.create_time,
+        "level": tag.level,
+        "parent_id": str(tag.parent_id) if tag.parent_id else None,
+        "is_active": tag.is_active,
+        "sort_order": tag.sort_order,
     }
 
 
-@router.get("/admin/tags", summary="思政标签列表")
-async def list_tags(user: CurrentUser, session: SessionDep) -> dict[str, object]:
-    """标签查询对全部登录用户开放。"""
-    tags = (await session.execute(select(Tag).order_by(Tag.id))).scalars().all()
-    return ok([tag_record(tag) for tag in tags])
-
-
-class TagPayload(BaseModel):
+class TagCreateBody(BaseModel):
     name: str | None = None
-    status: int | None = None
+    level: int | None = None
+    parent_id: str | None = None
+    sort_order: int = 0
+
+
+class ProfessionCreateBody(BaseModel):
+    name: str | None = None
+    sort_order: int = 0
+
+
+@router.get("/admin/tags", summary="思政标签列表（含停用）")
+async def admin_tags(user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    rows = (
+        await session.execute(
+            select(IdeologicalTag).order_by(IdeologicalTag.level, IdeologicalTag.sort_order, IdeologicalTag.name)
+        )
+    ).scalars().all()
+    return ok({"items": [_tag_dict(tag) for tag in rows]})
 
 
 @router.post("/admin/tags", summary="新增思政标签")
-async def create_tag(
-    payload: TagPayload,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """新增标签，名称重复时拒绝。"""
-    if not payload.name:
-        return fail(400, "请填写标签名称")
-    exists = (
-        await session.execute(select(Tag).where(Tag.name == payload.name))
-    ).scalar_one_or_none()
-    if exists is not None:
-        return fail(400, "该标签已存在")
-
-    tag = Tag(
-        name=payload.name,
-        use_count=0,
-        status=1,
-        create_time=today_compact(),
-    )
+async def create_tag(body: TagCreateBody, user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    name = (body.name or "").strip()
+    if not name:
+        raise ApiError(1001, "缺少标签名称", 200)
+    if body.level not in (1, 2):
+        raise ApiError(1002, "layer 取值应为 1 或 2", 200)
+    parent_uuid: UUID | None = None
+    if body.level == 2:
+        if not body.parent_id:
+            raise ApiError(1002, "二级标签必须指定 parent_id", 200)
+        try:
+            parent_uuid = UUID(body.parent_id)
+        except ValueError:
+            raise ApiError(1002, "parent_id 格式非法", 200)
+        parent = await session.get(IdeologicalTag, parent_uuid)
+        if parent is None or parent.level != 1:
+            raise ApiError(1002, "parent_id 必须指向一级标签", 200)
+    elif body.parent_id:
+        raise ApiError(1002, "一级标签不得指定 parent_id", 200)
+    existing = (await session.execute(select(IdeologicalTag).where(IdeologicalTag.name == name))).scalar_one_or_none()
+    if existing is not None:
+        raise ApiError(4003, "标签名已存在", 200)
+    tag = IdeologicalTag(name=name, level=body.level, parent_id=parent_uuid, sort_order=body.sort_order or 0)
     session.add(tag)
+    await session.flush()
+    add_audit(session, operator_id=user.id, action="tag_create", target_type="tag", target_id=str(tag.id), detail={"name": name})
     await session.commit()
-    return ok(tag_record(tag), "新增成功")
+    return ok(_tag_dict(tag))
 
 
-@router.patch("/admin/tags/{tag_id}", summary="编辑或停用标签")
-async def update_tag(
-    tag_id: int,
-    payload: TagPayload,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """局部更新标签名称或状态。"""
-    tag = await session.get(Tag, tag_id)
+@router.patch("/admin/tags/{tag_id}", summary="编辑或停用思政标签")
+async def patch_tag(tag_id: str, body: dict[str, Any], user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    try:
+        tid = UUID(tag_id)
+    except ValueError:
+        raise ApiError(3000, "标签不存在", 404)
+    tag = await session.get(IdeologicalTag, tid)
     if tag is None:
-        raise HTTPException(status_code=404, detail="标签不存在")
-
-    if payload.name is not None:
-        tag.name = payload.name
-    if payload.status is not None:
-        tag.status = payload.status
+        raise ApiError(3000, "标签不存在", 404)
+    if "level" in body and body["level"] != tag.level:
+        raise ApiError(4000, "层级调整非法", 200)
+    if "name" in body:
+        name = str(body["name"] or "").strip()
+        if not name:
+            raise ApiError(1001, "缺少标签名称", 200)
+        conflict = (await session.execute(select(IdeologicalTag).where(IdeologicalTag.name == name, IdeologicalTag.id != tag.id))).scalar_one_or_none()
+        if conflict is not None:
+            raise ApiError(4003, "标签名已存在", 200)
+        tag.name = name
+    if "parent_id" in body:
+        if tag.level == 1:
+            if body["parent_id"]:
+                raise ApiError(4000, "层级调整非法", 200)
+        else:
+            if not body["parent_id"]:
+                raise ApiError(4000, "层级调整非法", 200)
+            try:
+                parent_uuid = UUID(str(body["parent_id"]))
+            except ValueError:
+                raise ApiError(4000, "层级调整非法", 200)
+            parent = await session.get(IdeologicalTag, parent_uuid)
+            if parent is None or parent.level != 1:
+                raise ApiError(4000, "层级调整非法", 200)
+            tag.parent_id = parent_uuid
+    if "is_active" in body:
+        if not isinstance(body["is_active"], bool):
+            raise ApiError(1002, "is_active 应为布尔值", 200)
+        tag.is_active = body["is_active"]
+    if "sort_order" in body:
+        try:
+            tag.sort_order = int(body["sort_order"])
+        except (TypeError, ValueError):
+            raise ApiError(1002, "sort_order 应为整数", 200)
+    tag.updated_at = now_utc()
+    add_audit(session, operator_id=user.id, action="tag_update", target_type="tag", target_id=str(tag.id), detail={"name": tag.name, "is_active": tag.is_active})
     await session.commit()
-    return ok(tag_record(tag), "更新成功")
+    return ok(_tag_dict(tag))
 
 
-@router.delete("/admin/tags/{tag_id}", summary="删除标签")
-async def delete_tag(
-    tag_id: int,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """删除标签。"""
-    tag = await session.get(Tag, tag_id)
-    if tag is None:
-        raise HTTPException(status_code=404, detail="标签不存在")
-
-    await session.delete(tag)
-    await session.commit()
-    return ok(None, "删除成功")
-
-
-def profession_record(profession: Profession) -> dict[str, object]:
+def _profession_dict(profession: Profession) -> dict[str, Any]:
     return {
-        "id": profession.id,
+        "id": str(profession.id),
         "name": profession.name,
-        "caseCount": profession.case_count,
-        "status": profession.status,
-        "createTime": profession.create_time,
+        "is_active": profession.is_active,
+        "sort_order": profession.sort_order,
     }
 
 
-@router.get("/admin/professions", summary="专业字典列表")
-async def list_professions(
-    user: CurrentUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """专业查询对全部登录用户开放。"""
-    items = (
-        await session.execute(select(Profession).order_by(Profession.id))
+@router.get("/admin/professions", summary="专业列表（含停用）")
+async def admin_professions(user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    rows = (
+        await session.execute(select(Profession).order_by(Profession.sort_order, Profession.name))
     ).scalars().all()
-    return ok([profession_record(item) for item in items])
-
-
-class ProfessionPayload(BaseModel):
-    name: str | None = None
-    status: int | None = None
+    return ok({"items": [_profession_dict(item) for item in rows]})
 
 
 @router.post("/admin/professions", summary="新增专业")
-async def create_profession(
-    payload: ProfessionPayload,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """新增专业，名称重复时拒绝。"""
-    if not payload.name:
-        return fail(400, "请填写专业名称")
-    exists = (
-        await session.execute(
-            select(Profession).where(Profession.name == payload.name)
-        )
-    ).scalar_one_or_none()
-    if exists is not None:
-        return fail(400, "该专业已存在")
-
-    item = Profession(
-        name=payload.name,
-        case_count=0,
-        status=1,
-        create_time=today_compact(),
-    )
-    session.add(item)
+async def create_profession(body: ProfessionCreateBody, user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    name = (body.name or "").strip()
+    if not name:
+        raise ApiError(1001, "缺少专业名称", 200)
+    existing = (await session.execute(select(Profession).where(Profession.name == name))).scalar_one_or_none()
+    if existing is not None:
+        raise ApiError(4003, "专业名已存在", 200)
+    profession = Profession(name=name, sort_order=body.sort_order or 0)
+    session.add(profession)
+    await session.flush()
+    add_audit(session, operator_id=user.id, action="profession_create", target_type="profession", target_id=str(profession.id), detail={"name": name})
     await session.commit()
-    return ok(profession_record(item), "新增成功")
+    return ok(_profession_dict(profession))
 
 
 @router.patch("/admin/professions/{profession_id}", summary="编辑或停用专业")
-async def update_profession(
-    profession_id: int,
-    payload: ProfessionPayload,
-    admin: AdminUser,
-    session: SessionDep,
-) -> dict[str, object]:
-    """局部更新专业名称或状态。"""
-    item = await session.get(Profession, profession_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="专业不存在")
-
-    if payload.name is not None:
-        item.name = payload.name
-    if payload.status is not None:
-        item.status = payload.status
+async def patch_profession(profession_id: str, body: dict[str, Any], user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    try:
+        pid = UUID(profession_id)
+    except ValueError:
+        raise ApiError(3000, "专业不存在", 404)
+    profession = await session.get(Profession, pid)
+    if profession is None:
+        raise ApiError(3000, "专业不存在", 404)
+    if "name" in body:
+        name = str(body["name"] or "").strip()
+        if not name:
+            raise ApiError(1001, "缺少专业名称", 200)
+        conflict = (await session.execute(select(Profession).where(Profession.name == name, Profession.id != profession.id))).scalar_one_or_none()
+        if conflict is not None:
+            raise ApiError(4003, "专业名已存在", 200)
+        profession.name = name
+    if "is_active" in body:
+        if not isinstance(body["is_active"], bool):
+            raise ApiError(1002, "is_active 应为布尔值", 200)
+        profession.is_active = body["is_active"]
+    if "sort_order" in body:
+        try:
+            profession.sort_order = int(body["sort_order"])
+        except (TypeError, ValueError):
+            raise ApiError(1002, "sort_order 应为整数", 200)
+    profession.updated_at = now_utc()
+    add_audit(session, operator_id=user.id, action="profession_update", target_type="profession", target_id=str(profession.id), detail={"name": profession.name, "is_active": profession.is_active})
     await session.commit()
-    return ok(profession_record(item), "更新成功")
+    return ok(_profession_dict(profession))
 
 
 @router.get("/admin/statistics/home", summary="平台统计")
-async def statistics(admin: AdminUser, session: SessionDep) -> dict[str, object]:
-    """返回管理后台统计页所需聚合数据。"""
-    return ok(await build_statistics(session))
+async def statistics(user: AdminUser, session: SessionDep) -> dict[str, Any]:
+    return ok(await admin_statistics(session))

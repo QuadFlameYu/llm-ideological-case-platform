@@ -1,5 +1,3 @@
-"""第一版接口路由汇总。"""
-
 from fastapi import APIRouter
 
 from app.api.v1.admin import router as admin_router

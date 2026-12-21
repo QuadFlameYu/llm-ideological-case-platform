@@ -5,6 +5,7 @@
 """
 
 import asyncio
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -15,17 +16,22 @@ from app.core.security import hash_password
 from app.db.seed_extra import EXTRA_CASES
 from app.db.session import DatabaseManager
 from app.models import (
-    AiRecord,
-    AskRecord,
+    AiGenerationRecord,
     AuditLog,
     Case,
+    CaseMaxkbDocument,
+    CaseReview,
+    CaseVersion,
+    CaseVersionIdeologicalTag,
+    CaseVersionProfession,
     Favorite,
+    IdeologicalTag,
     Profession,
-    Tag,
+    QaRecord,
     User,
 )
 
-DEFAULT_PASSWORD = "123456"
+DEFAULT_PASSWORD = "Demo1234"
 
 USERS: list[dict[str, Any]] = [
     {"username": "student01", "role": "student", "nick_name": "张同学", "phone": "13800000001", "intro": "计算机学院本科生", "status": 0, "create_time": "2024-09-01"},
@@ -419,6 +425,76 @@ AUDIT_LOGS: list[dict[str, Any]] = [
 ]
 
 
+TAG_TREE: list[tuple[str, list[str]]] = [
+    ("科技自立自强", ["自主可控", "国产替代", "核心技术自主研发"]),
+    ("自主创新", ["自主设计", "自主研发", "原始创新"]),
+    ("科技报国", ["科技强国", "产业报国", "科学报国"]),
+    ("攻坚克难", ["挑战极限", "追求卓越", "十年磨一剑"]),
+    ("团结协作", ["协同攻关", "产业链协同"]),
+    ("严谨求实", []),
+    ("工匠精神", ["精益求精"]),
+    ("家国情怀", ["无私奉献", "立德树人"]),
+    ("责任担当", []),
+    ("国际合作", ["开放合作", "开放共享", "共建一带一路"]),
+    ("人民至上", ["教育公平"]),
+    ("创新驱动发展", []),
+    ("文化自信", ["文化传承", "中华文明", "文化强国", "传统美德", "文化认同"]),
+    ("诚实守信", ["学术诚信", "守诺践约", "诚信为本", "契约精神"]),
+    ("法治精神", ["依法治国", "法律意识", "公平正义", "知法守法"]),
+    ("生态文明", ["绿色发展", "碳达峰碳中和", "环境保护", "可持续发展", "生态平衡"]),
+    ("艰苦奋斗", ["自强不息", "勤俭节约", "艰苦创业", "永不言弃"]),
+    ("开拓进取", ["敢为人先", "勇攀高峰", "锐意进取", "敢闯敢试"]),
+]
+
+STATUS_MAP: dict[str, str] = {
+    "草稿": "draft",
+    "待审核": "pending",
+    "需补充": "needs_supplement",
+    "审核驳回": "rejected",
+    "已发布": "published",
+    "已下线": "offline",
+}
+
+SOURCE_MAP: dict[str, str] = {
+    "网络采集": "crawler",
+    "人工导入": "manual",
+    "教师上传": "teacher",
+    "AI生成": "ai",
+}
+
+AUDIT_ACTION_MAP: dict[str, str] = {
+    "审核通过": "case_review",
+    "调整角色": "role_change",
+    "冻结账号": "freeze",
+    "重置密码": "reset_password",
+    "下线案例": "case_offline",
+}
+
+
+def _parse_date_str(value: Any):
+    if not value:
+        return None
+    text = str(value).strip()
+    for fmt in ("%Y%m%d", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_dt(value: Any) -> datetime:
+    if not value:
+        return datetime.now(timezone.utc)
+    text = str(value).strip()
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return datetime.now(timezone.utc)
+
+
 async def _seed_users(session: AsyncSession) -> None:
     existing = set((await session.execute(select(User.username))).scalars().all())
     for item in USERS:
@@ -428,150 +504,247 @@ async def _seed_users(session: AsyncSession) -> None:
             User(
                 username=item["username"],
                 password_hash=hash_password(DEFAULT_PASSWORD),
+                nickname=item["nick_name"],
                 role=item["role"],
-                nick_name=item["nick_name"],
-                phone=item["phone"],
-                intro=item["intro"],
-                status=item["status"],
-                create_time=item["create_time"],
+                status="frozen" if item["status"] == 1 else "active",
+                must_change_password=False,
             )
         )
     await session.flush()
 
 
-async def _seed_cases(session: AsyncSession) -> None:
-    existing = set((await session.execute(select(Case.case_no))).scalars().all())
-    users = {
-        user.username: user
-        for user in (await session.execute(select(User))).scalars().all()
-    }
-    for item in [*CASES, *EXTRA_CASES]:
-        if item["case_no"] in existing:
-            continue
-        author_name = CASE_AUTHORS.get(item["case_no"])
-        author = users.get(author_name) if author_name else None
-        values = dict(item)
-        values["author_id"] = author.id if author else None
-        session.add(Case(**values))
-    await session.flush()
-
-
 async def _seed_tags(session: AsyncSession) -> None:
-    existing = set((await session.execute(select(Tag.name))).scalars().all())
-    for name in TAG_NAMES:
-        if name in existing:
-            continue
-        session.add(Tag(name=name, use_count=0, status=1, create_time="2026-08-01"))
+    existing = {tag.name: tag for tag in (await session.execute(select(IdeologicalTag))).scalars().all()}
+    for order, (name, children) in enumerate(TAG_TREE):
+        parent = existing.get(name)
+        if parent is None:
+            parent = IdeologicalTag(name=name, level=1, parent_id=None, is_active=True, sort_order=order)
+            session.add(parent)
+            await session.flush()
+            existing[name] = parent
+        for child_index, child in enumerate(children):
+            if child in existing:
+                continue
+            tag = IdeologicalTag(name=child, level=2, parent_id=parent.id, is_active=True, sort_order=child_index)
+            session.add(tag)
+            existing[child] = tag
     await session.flush()
 
 
 async def _seed_professions(session: AsyncSession) -> None:
     existing = set((await session.execute(select(Profession.name))).scalars().all())
-    for name in PROFESSION_NAMES:
+    for index, name in enumerate(PROFESSION_NAMES):
         if name in existing:
             continue
-        session.add(
-            Profession(name=name, case_count=0, status=1, create_time="2026-08-01")
+        session.add(Profession(name=name, is_active=True, sort_order=index))
+    await session.flush()
+
+
+async def _seed_cases(session: AsyncSession) -> None:
+    existing_codes = set((await session.execute(select(Case.case_code))).scalars().all())
+    users = {user.username: user for user in (await session.execute(select(User))).scalars().all()}
+    tags = {tag.name: tag for tag in (await session.execute(select(IdeologicalTag))).scalars().all()}
+    professions = {p.name: p for p in (await session.execute(select(Profession))).scalars().all()}
+    default_creator = users.get("admin01")
+    for item in [*CASES, *EXTRA_CASES]:
+        code = item["case_no"]
+        if code in existing_codes:
+            continue
+        author_name = CASE_AUTHORS.get(code)
+        creator = users.get(author_name) if author_name else None
+        creator = creator or default_creator
+        status = STATUS_MAP.get(item.get("review_status", "已发布"), "draft")
+        source_type = SOURCE_MAP.get(item.get("source_type", "网络采集"), "crawler")
+        publish_date = _parse_date_str(item.get("publish_date"))
+        collect_date = _parse_date_str(item.get("collect_date")) or publish_date or date(2026, 9, 1)
+        case = Case(case_code=code, source_type=source_type, created_by=creator.id)
+        session.add(case)
+        await session.flush()
+        now = datetime.now(timezone.utc)
+        version = CaseVersion(
+            case_id=case.id,
+            revision_no=1,
+            schema_version=item.get("version") or "V1.1",
+            title=item.get("title") or None,
+            source=item.get("source") or None,
+            source_url=item.get("source_url") or None,
+            document_url=item.get("content") or None,
+            publish_date=publish_date,
+            collect_date=collect_date,
+            category=item.get("category") or None,
+            review_status=status,
+            background=item.get("background") or None,
+            process=item.get("process") or None,
+            result=item.get("result") or None,
+            keywords=list(item.get("keywords") or []),
+            professional_knowledge=list(item.get("professional_knowledge") or []),
+            teaching_value=item.get("teaching_value") or None,
+            created_by=creator.id,
+            updated_by=creator.id,
+            published_at=now if status == "published" else None,
+            offline_at=now if status == "offline" else None,
         )
+        session.add(version)
+        await session.flush()
+        for index, profession_name in enumerate(item.get("profession") or []):
+            profession = professions.get(profession_name)
+            if profession is not None:
+                session.add(
+                    CaseVersionProfession(
+                        case_version_id=version.id, profession_id=profession.id, sort_order=index
+                    )
+                )
+        for index, tag_name in enumerate(item.get("ideological_elements") or []):
+            tag = tags.get(tag_name)
+            if tag is not None:
+                session.add(
+                    CaseVersionIdeologicalTag(
+                        case_version_id=version.id, ideological_tag_id=tag.id, sort_order=index
+                    )
+                )
+        if status == "rejected" and item.get("reject_reason"):
+            session.add(
+                CaseReview(
+                    case_id=case.id,
+                    revision_no=1,
+                    case_version_id=version.id,
+                    reviewer_id=default_creator.id,
+                    result="rejected",
+                    opinion=item["reject_reason"],
+                )
+            )
+        elif status == "needs_supplement" and item.get("reject_reason"):
+            session.add(
+                CaseReview(
+                    case_id=case.id,
+                    revision_no=1,
+                    case_version_id=version.id,
+                    reviewer_id=default_creator.id,
+                    result="needs_supplement",
+                    opinion=item["reject_reason"],
+                )
+            )
+        elif status == "offline":
+            session.add(
+                CaseReview(
+                    case_id=case.id,
+                    revision_no=1,
+                    case_version_id=version.id,
+                    reviewer_id=default_creator.id,
+                    result="offline",
+                    opinion=item.get("offline_reason") or "已下线",
+                )
+            )
+        if status in ("published", "offline"):
+            session.add(
+                CaseMaxkbDocument(
+                    case_id=case.id,
+                    kb_id="local",
+                    document_id=f"local-{code}" if status == "published" else None,
+                    sync_status="synced" if status == "published" else "removed",
+                    synced_at=now if status == "published" else None,
+                )
+            )
+        existing_codes.add(code)
     await session.flush()
 
 
 async def _seed_favorites(session: AsyncSession) -> None:
-    users = {
-        user.username: user
-        for user in (await session.execute(select(User))).scalars().all()
-    }
-    cases = {
-        case.case_no: case
-        for case in (await session.execute(select(Case))).scalars().all()
-    }
+    users = {user.username: user for user in (await session.execute(select(User))).scalars().all()}
+    cases = {case.case_code: case for case in (await session.execute(select(Case))).scalars().all()}
     existing = {
-        (favorite.user_id, favorite.case_id)
-        for favorite in (await session.execute(select(Favorite))).scalars().all()
+        (item.user_id, item.case_id)
+        for item in (await session.execute(select(Favorite))).scalars().all()
     }
-    for username, case_nos in FAVORITES.items():
+    for username, codes in FAVORITES.items():
         user = users.get(username)
         if user is None:
             continue
-        for case_no in case_nos:
-            case = cases.get(case_no)
+        for code in codes:
+            case = cases.get(code)
             if case is None or (user.id, case.id) in existing:
                 continue
-            session.add(Favorite(user_id=user.id, case_id=case.id, create_time="2026-08-01"))
+            session.add(Favorite(user_id=user.id, case_id=case.id))
+            existing.add((user.id, case.id))
     await session.flush()
 
 
 async def _seed_ai_records(session: AsyncSession) -> None:
-    users = {
-        user.username: user
-        for user in (await session.execute(select(User))).scalars().all()
-    }
-    existing = set((await session.execute(select(AiRecord.topic))).scalars().all())
+    if (await session.execute(select(AiGenerationRecord.id).limit(1))).first() is not None:
+        return
+    users = {user.username: user for user in (await session.execute(select(User))).scalars().all()}
     for item in AI_RECORDS:
-        if item["topic"] in existing:
-            continue
         user = users.get(item["username"])
         if user is None:
             continue
+        evaluation = item.get("evaluation") or {}
+        normalized = {
+            "total": evaluation.get("totalScore", evaluation.get("total", 80)),
+            "dimensions": evaluation.get("dimensions") or [],
+            "suggestions": evaluation.get("suggestions") or [],
+        }
         session.add(
-            AiRecord(
+            AiGenerationRecord(
                 user_id=user.id,
-                category=item["category"],
-                topic=item["topic"],
-                ideological_direction=item["ideological_direction"],
-                profession=item["profession"],
-                content_preview=item["content_preview"],
-                content=item["content"],
-                publish_date=item["publish_date"],
-                version=item["version"],
-                evaluation=item["evaluation"],
-                draft_count=item["draft_count"],
-                drafts=item["drafts"],
-                create_time=item["create_time"],
+                input_params={
+                    "ideological_elements": [item["ideological_direction"]],
+                    "profession": item["profession"],
+                    "keywords": [item["topic"]],
+                },
+                result_content=item["content"],
+                result_data={"title": item["topic"], "content": item["content"]},
+                references=[],
+                evaluation=normalized,
+                created_at=_parse_dt(item.get("create_time")),
             )
         )
     await session.flush()
 
 
 async def _seed_ask_records(session: AsyncSession) -> None:
-    users = {
-        user.username: user
-        for user in (await session.execute(select(User))).scalars().all()
-    }
-    existing = set((await session.execute(select(AskRecord.question))).scalars().all())
+    if (await session.execute(select(QaRecord.id).limit(1))).first() is not None:
+        return
+    users = {user.username: user for user in (await session.execute(select(User))).scalars().all()}
+    cases = {case.case_code: case for case in (await session.execute(select(Case))).scalars().all()}
     for item in ASK_RECORDS:
-        if item["question"] in existing:
-            continue
         user = users.get(item["username"])
-        if user is None:
+        case = cases.get(item["case_no"])
+        if user is None or case is None:
             continue
         session.add(
-            AskRecord(
+            QaRecord(
                 user_id=user.id,
-                case_no=item["case_no"],
-                case_title=item["case_title"],
+                case_id=case.id,
                 question=item["question"],
                 answer=item["answer"],
-                create_time=item["create_time"],
+                references=[],
+                created_at=_parse_dt(item.get("create_time")),
             )
         )
     await session.flush()
 
 
 async def _seed_audit_logs(session: AsyncSession) -> None:
-    existing = {
-        (log.action, log.target)
-        for log in (await session.execute(select(AuditLog))).scalars().all()
-    }
+    if (await session.execute(select(AuditLog.id).limit(1))).first() is not None:
+        return
+    users = {user.username: user for user in (await session.execute(select(User))).scalars().all()}
     for item in AUDIT_LOGS:
-        if (item["action"], item["target"]) in existing:
-            continue
-        session.add(AuditLog(**item))
+        operator = users.get(item["username"])
+        action = AUDIT_ACTION_MAP.get(item["action"], item["action"])
+        session.add(
+            AuditLog(
+                operator_id=operator.id if operator else None,
+                action=action,
+                target_type="case" if str(item.get("target", "")).startswith("case_") else "user",
+                target_id=item.get("target"),
+                detail=item.get("detail"),
+                created_at=_parse_dt(item.get("time")),
+            )
+        )
     await session.flush()
 
 
 async def seed(session: AsyncSession) -> None:
-    """写入全部种子数据；可重复执行。"""
     await _seed_users(session)
     await _seed_tags(session)
     await _seed_professions(session)
@@ -584,7 +757,6 @@ async def seed(session: AsyncSession) -> None:
 
 
 async def _main() -> None:
-    """命令行入口：``python -m app.db.seed``。"""
     settings = get_settings()
     database = DatabaseManager(str(settings.database_url))
     try:

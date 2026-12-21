@@ -1,42 +1,41 @@
 <template>
   <div class="app">
     <NavBar v-if="showNav" />
-    <div class="main" :class="{ admin: isAdmin, full: !showNav }">
-      <router-view v-slot="{ Component }">
-        <transition name="fade" mode="out-in">
-          <component :is="Component" />
-        </transition>
-      </router-view>
+    <div class="main" :class="{ full: !showNav }">
+      <router-view />
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
+import { useUserStore } from '@/stores/user'
+import { useWorkbenchStore } from '@/stores/workbench'
 
 const route = useRoute()
-// 登录页与 404 页不显示顶部导航
-const showNav = computed(() => !['/login', '/404'].includes(route.path))
-const isAdmin = computed(() => route.path.startsWith('/admin'))
+const userStore = useUserStore()
+const workbench = useWorkbenchStore()
+
+const showNav = computed(() => !['/login', '/403', '/404'].includes(route.path))
+
+watch(
+  () => [route.path, userStore.token, userStore.role, userStore.restored],
+  () => {
+    if (userStore.token && userStore.restored) workbench.refresh()
+  },
+  { immediate: true },
+)
 </script>
 
 <style scoped>
 .main {
   padding-top: 64px;
   min-height: 100vh;
-  background: #f5f7fa;
+  background: var(--bg-page);
 }
 .main.full {
   padding-top: 0;
-}
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 </style>

@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+# 含组内共享密钥的本地演示配置，不入库
+demo.env
 *.pem
 *.key
 *.p12

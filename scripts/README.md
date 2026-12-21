@@ -1,5 +1,19 @@
 # 演示与联调脚本
 
+## 环境配置（组内快速启动）
+
+- 仓库根目录的 `.env.example` 是可直接运行的本地开发模板（数据库密码、开发用 SECRET_KEY、端口均已配好）。
+- `demo.env` 含组内共享的 DeepSeek Key，因仓库公开**不入库**：向组内成员获取后放到仓库根目录，`scripts/dev.ps1` 会自动把它复制为 `.env`。
+- 没有 `demo.env` 时首次启动会使用 `.env.example`：除 AI 生成/问答使用内置确定性生成器外，其他功能与演示完全一致；如需与演示相同的模型生成效果，请在 `.env` 中填写 `LLM_API_KEY`（DeepSeek）。
+
+如果本机此前用其他密码初始化过 PostgreSQL 数据卷，需要先删除旧卷再启动，否则密码不匹配：
+
+```powershell
+docker compose --env-file .env -f infra/compose.yaml down -v
+```
+
+> `demo.env` 与 `.env` 中的密钥仅供组内演示，请勿提交到仓库或对外传播。
+
 ## 一键启动后端
 
 在项目根目录执行：
@@ -26,9 +40,9 @@ npm run dev
 
 | 角色 | 账号 | 密码 |
 |---|---|---|
-| 学生 | student01 | 123456 |
-| 教师 | teacher01 | 123456 |
-| 管理员 | admin01 | 123456 |
+| 学生 | student01 | Demo1234 |
+| 教师 | teacher01 | Demo1234 |
+| 管理员 | admin01 | Demo1234 |
 
 ## 端到端冒烟
 
@@ -38,7 +52,7 @@ npm run dev
 backend/.venv/Scripts/python scripts/e2e_smoke.py
 ```
 
-覆盖登录、检索、AI 生成、提交审核、审核发布、学生可检索与问答。
+覆盖登录、检索、收藏、教师生产与提交、审核发布、修订与下线、AI 生成与问答、批量导入、导出、用户与字典管理、审计日志。
 
 ## 回退到 Mock
 
