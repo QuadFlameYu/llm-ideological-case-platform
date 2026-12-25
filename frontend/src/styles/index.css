@@ -15,8 +15,11 @@
   --border-color: #e6dcc8;
   --bg-page: #f7f2e7;
   --bg-card: #fffdf8;
-  --radius: 10px;
-  --shadow: 0 4px 20px rgba(122, 20, 32, 0.07);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow-sm: 0 1px 2px rgba(43, 33, 24, 0.04), 0 4px 12px rgba(122, 20, 32, 0.04);
+  --shadow: 0 1px 2px rgba(43, 33, 24, 0.04), 0 10px 28px rgba(122, 20, 32, 0.06);
+  --transition: 180ms ease;
   --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, serif;
 
   --el-color-primary: #a61b29;
@@ -54,6 +57,31 @@ body {
     'Microsoft YaHei', '微软雅黑', Arial, sans-serif;
   color: var(--text-main);
   background: var(--bg-page);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: rgba(166, 27, 41, 0.16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 a {
@@ -63,36 +91,41 @@ a {
 
 /* ============ 通用布局类 ============ */
 .page {
-  max-width: 1200px;
+  max-width: 1180px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 28px 24px 56px;
 }
 
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
 }
 
 .page-title {
-  font-size: 20px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--text-main);
 }
 
 .card {
   background: var(--bg-card);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  padding: 20px;
+  padding: 22px;
 }
 
 .card-hover {
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform var(--transition), box-shadow var(--transition), border-color var(--transition);
 }
 .card-hover:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow);
+  border-color: rgba(166, 27, 41, 0.28);
 }
 
 /* ============ 工具类 ============ */
@@ -151,5 +184,32 @@ a {
   overflow: hidden;
 }
 
-h1, h2, h3, .page-title, .section-title { font-family: var(--font-serif); letter-spacing: 0.5px; }
+h1, h2, h3, .page-title, .section-title { font-family: var(--font-serif); letter-spacing: 0.3px; }
 .card { border: 1px solid var(--border-color); }
+
+.el-button { font-weight: 500; }
+.el-table { --el-table-header-bg-color: #f7f2e7; --el-table-header-text-color: var(--text-regular); --el-table-border-color: #efe7d8; }
+.el-dialog { border-radius: 14px; }
+
+@media (max-width: 640px) {
+  .page {
+    padding: 20px 14px 44px;
+  }
+  .page-title {
+    font-size: 21px;
+  }
+  .card {
+    padding: 16px;
+  }
+  .el-pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 8px;
+  }
+  .el-pagination__total {
+    display: none;
+  }
+  .el-pager li {
+    min-width: 28px;
+  }
+}

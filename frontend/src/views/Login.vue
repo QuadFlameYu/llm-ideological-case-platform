@@ -162,6 +162,10 @@ function fill(username) {
 .submit {
   width: 100%;
   letter-spacing: 4px;
+  transition: background-color var(--transition), border-color var(--transition), transform var(--transition);
+}
+.submit:active {
+  transform: translateY(1px);
 }
 .hint {
   margin-top: 14px;
@@ -194,5 +198,37 @@ function fill(username) {
   text-align: center;
   font-size: 12px;
   color: var(--text-secondary);
+}
+@media (max-width: 760px) {
+  .login-box {
+    flex-direction: column;
+    min-height: 0;
+  }
+  .brand {
+    width: 100%;
+    padding: 28px 24px;
+    gap: 12px;
+  }
+  .brand-logo {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+  }
+  .brand h1 {
+    font-size: 20px;
+  }
+  .brand p {
+    font-size: 14px;
+  }
+  .brand-tags {
+    display: none;
+  }
+  .form-area {
+    padding: 24px 20px 28px;
+  }
+  .form-title {
+    font-size: 20px;
+    margin-bottom: 18px;
+  }
 }
 </style>

@@ -100,8 +100,10 @@ async function handleCommand(command) {
   left: 0;
   right: 0;
   height: 64px;
-  background: #fffdf8;
-  box-shadow: 0 1px 0 #e6dcc8, 0 6px 20px rgba(122, 20, 32, 0.05);
+  background: rgba(255, 253, 248, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 1px 0 #e6dcc8, 0 6px 20px rgba(122, 20, 32, 0.04);
   z-index: 1000;
 }
 .navbar-inner {
@@ -202,5 +204,36 @@ async function handleCommand(command) {
 }
 .user-name {
   font-size: 14px;
+}
+@media (max-width: 980px) {
+  .navbar-inner {
+    padding: 0 12px;
+  }
+  .left {
+    gap: 12px;
+    min-width: 0;
+    flex: 1;
+  }
+  .logo-text {
+    display: none;
+  }
+  .menu {
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .menu::-webkit-scrollbar {
+    display: none;
+  }
+  .menu-item {
+    padding: 6px 10px;
+    font-size: 14px;
+  }
+  .user-name {
+    display: none;
+  }
+  .menu-item.active::after {
+    bottom: 2px;
+  }
 }
 </style>
